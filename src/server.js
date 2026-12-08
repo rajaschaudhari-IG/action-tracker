@@ -108,14 +108,22 @@ app.use('/api', express.json({ limit: '5mb' }), api);
 
 api.get('/healthz', (req, res) => res.json({ ok: true }));
 
-// Cron endpoint: bearer secret, no session.
-api.post('/cron/daily', a(async (req, res) => {
+// Cron endpoints: bearer secret, no session.
+function checkCron(req) {
   const secret = process.env.CRON_SECRET || '';
   const got = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
   const h = (s) => crypto.createHash('sha256').update(s).digest();
   if (!secret || !crypto.timingSafeEqual(h(secret), h(got))) throw new HttpError(401, 'Bad cron secret');
+}
+api.post('/cron/daily', a(async (req, res) => {
+  checkCron(req);
   const result = await mailer.runDaily({ force: req.query.force === '1' });
   res.json(result);
+}));
+// Hourly: per-task emails (3 hours after adding, 3 days and 1 day before the ETA).
+api.post('/cron/hourly', a(async (req, res) => {
+  checkCron(req);
+  res.json(await mailer.runTaskMails());
 }));
 
 // CSRF: every non-GET request must carry X-Requested-With: fetch.
@@ -332,12 +340,22 @@ api.post('/items/bulk', auth, need(Core.canEditAny), a(async (req, res) => {
     }
   });
   if (rows.length) {
-    await db.pool.query(
-      `INSERT INTO items (dept, v, notes, done_at, created_by, updated_by)
-       SELECT x.dept, x.v, x.notes, CASE WHEN x.done THEN now() END, $2, $2
-       FROM jsonb_to_recordset($1::jsonb) AS x(dept text, v jsonb, notes jsonb, done boolean)`,
-      [JSON.stringify(rows), req.user.id]
-    );
+    await db.tx(async (c) => {
+      const ins = await c.query(
+        `INSERT INTO items (dept, v, notes, done_at, created_by, updated_by)
+         SELECT x.dept, x.v, x.notes, CASE WHEN x.done THEN now() END, $2, $2
+         FROM jsonb_to_recordset($1::jsonb) AS x(dept text, v jsonb, notes jsonb, done boolean)
+         RETURNING id`,
+        [JSON.stringify(rows), req.user.id]
+      );
+      // Moving existing items over from the sheet should not email every DRI a "new task" mail.
+      if (req.body.notify !== true) {
+        await c.query(
+          `INSERT INTO item_mails (item_id, kind, ref, status) SELECT unnest($1::uuid[]), 'created', '', 'skipped'`,
+          [ins.rows.map((r) => r.id)]
+        );
+      }
+    });
   }
   res.json({ inserted: rows.length, duplicates, rejected });
 }));

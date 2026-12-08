@@ -381,3 +381,27 @@ td:last-child { min-width: 200px; }
 .matrix td:last-child, .matrix th:last-child { padding-right: 20px; min-width: 0; }
 .cellbtn { border: 0; background: none; padding: 2px 4px; margin: -2px -4px; border-radius: 4px; color: inherit; font: inherit; cursor: pointer; }
 .cellbtn:hover { background: var(--raised); text-decoration: underline; }
+
+/* ---------- filters: date range ---------- */
+.drange { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; }
+.drange input[type=date] { width: 150px; }
+
+/* ---------- overview drill-down ---------- */
+.drill { margin-bottom: 16px; padding-bottom: 8px; }
+.drill .card-h { gap: 8px; }
+.drill .tablewrap { border: 0; box-shadow: none; border-radius: 0; max-height: none; margin: 0 -20px; }
+.drillbtn { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 4px 6px 4px 0; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.drillbtn:hover { color: var(--accent); }
+.chev { display: inline-flex; color: var(--text-3); transform: rotate(-90deg); transition: transform 180ms var(--ease); }
+.chev.open { transform: none; }
+.chev .ico { width: 14px; height: 14px; }
+.drilltable tr.lvl1 td { font-weight: 500; }
+.drilltable tr.lvl1 td:first-child { font-weight: 600; }
+.drilltable tr.lvl2 td:first-child { padding-left: 44px; }
+.drilltable tr.lvl2 td { background: color-mix(in srgb, var(--raised) 45%, transparent); }
+.drillpad { padding-left: 20px; }
+.drilltable tr.lvl3 > td { padding: 8px 20px 16px 64px; background: color-mix(in srgb, var(--raised) 45%, transparent); white-space: normal; }
+.sgroup + .sgroup { margin-top: 12px; }
+.sgroup h4 { margin: 4px 0; font-size: 13px; font-weight: 600; color: var(--text-2); display: flex; gap: 8px; align-items: baseline; }
+.sgroup .list-row { background: var(--card); }
+@media (prefers-reduced-motion: reduce) { .chev { transition: none; } }

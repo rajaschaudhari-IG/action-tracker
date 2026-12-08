@@ -52,6 +52,16 @@ CREATE TABLE IF NOT EXISTS people (
   email TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT ''
 );
+-- One row per task email already handled: kind is created / due3 / due1, ref is the ETA it was
+-- sent for (so a moved ETA gets fresh reminders), status is sent / no_email / skipped.
+CREATE TABLE IF NOT EXISTS item_mails (
+  item_id UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  ref TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (item_id, kind, ref)
+);
 CREATE TABLE IF NOT EXISTS reminder_runs (
   run_date DATE PRIMARY KEY,
   started_at TIMESTAMPTZ NOT NULL DEFAULT now(),

@@ -111,6 +111,116 @@ async function runDaily({ force = false } = {}) {
   return { ...res, prunedSessions: pruned.rowCount };
 }
 
+/* ---------- per-task emails ----------
+ * Every new task gets up to three emails to its DRI(s):
+ *   created  about 3 hours after it was added
+ *   due3     3 days before its ETA
+ *   due1     1 day before its ETA (or on the day, if that run was missed)
+ * The hourly cron calls runTaskMails. Done and ongoing tasks get no ETA emails, and ETA emails
+ * go out from 9 AM IST so nobody gets one at night. */
+const MAX_PER_RUN = 150; // stays well under Gmail's 500 a day, with the daily digest
+const HOUR = 3600 * 1000;
+
+function istHour() {
+  return +new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hour12: false }).format(new Date()) % 24;
+}
+
+function taskMailText(kind, it, cfg, today, appUrl, name) {
+  const v = it.v;
+  const label = (key, fallback) => ((cfg.fields.find((f) => f.key === key) || {}).label || fallback);
+  const days = Core.isISODate(v.due) ? Core.diffDays(v.due, today) : null;
+  let subject;
+  let lead;
+  if (kind === 'created') {
+    subject = `New action item for you: ${v.topic}`;
+    lead = `A new action item from the ${it.dept} meeting has you as DRI.`;
+  } else {
+    const when = days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
+    subject = `Due ${when}: ${v.topic}`;
+    lead = `This action item is due ${when} (${Core.fmtLong(v.due)}).`;
+  }
+  const lines = [
+    `Hi ${String(name || '').trim().split(/\s+/)[0] || 'there'},`, '', lead, '',
+    `${label('topic', 'Topic')}: ${v.topic}`,
+    `Department: ${it.dept}`,
+    v.f_city ? `${label('f_city', 'City')}: ${v.f_city}` : null,
+    v.f_business ? `${label('f_business', 'Business')}: ${v.f_business}` : null,
+    `${label('due', 'ETA')}: ${Core.isISODate(v.due) ? Core.fmtLong(v.due) : 'not set'}`,
+    `Status: ${v.status || ''}`,
+    v.central ? `${label('central', 'Central team DRI')}: ${v.central}` : null,
+    '',
+    kind === 'created'
+      ? 'Please pick it up and update its status in the tracker.'
+      : 'Please update the status, or share a revised ETA if it is at risk.',
+    '', 'Thanks,', cfg.sender || 'PMO'
+  ].filter((l) => l !== null);
+  if (appUrl) lines.push('', `Open the tracker: ${appUrl}`);
+  return { subject, body: lines.join('\n') };
+}
+
+// Which task emails are due now for one item: [{kind, ref}].
+function dueTaskMails(it, cfg, today, now, hour, done) {
+  const out = [];
+  const has = (kind, ref) => done.has(`${it.id}|${kind}|${ref}`);
+  const age = now - new Date(it.created_at).getTime();
+  // Only tasks from the last 2 days, so tasks that existed before this feature get no "new task" email.
+  if (age >= 3 * HOUR && age < 48 * HOUR && !has('created', '')) out.push({ kind: 'created', ref: '' });
+  if (hour < 9 || it.v.status === cfg.ongoingStatus || !Core.isISODate(it.v.due)) return out;
+  const d = Core.diffDays(it.v.due, today);
+  if (d >= 2 && d <= 3 && !has('due3', it.v.due)) out.push({ kind: 'due3', ref: it.v.due });
+  if (d >= 0 && d <= 1 && !has('due1', it.v.due)) out.push({ kind: 'due1', ref: it.v.due });
+  return out;
+}
+
+async function runTaskMails() {
+  const t = getTransporter();
+  if (!t) return { skipped: true, reason: 'Email is not set up' };
+  const today = Core.todayISO(TZ);
+  const now = Date.now();
+  const hour = istHour();
+  const { cfg, emails } = await loadContext();
+  const items = (await db.pool.query(
+    `SELECT id, dept, v, created_at FROM items WHERE coalesce(v->>'status', '') <> $1`, [cfg.doneStatus]
+  )).rows;
+  const done = new Set((await db.pool.query(
+    `SELECT item_id, kind, ref FROM item_mails m JOIN items i ON i.id = m.item_id WHERE coalesce(i.v->>'status', '') <> $1`,
+    [cfg.doneStatus]
+  )).rows.map((r) => `${r.item_id}|${r.kind}|${r.ref}`));
+  const appUrl = process.env.APP_URL || '';
+  const from = process.env.MAIL_FROM || `"${(cfg.sender || 'PMO').replace(/"/g, '')}" <${process.env.SMTP_USER}>`;
+  const detail = [];
+  let sent = 0;
+  for (const it of items) {
+    for (const job of dueTaskMails(it, cfg, today, now, hour, done)) {
+      if (sent >= MAX_PER_RUN) return { today, sent, detail, more: true };
+      let status = 'no_email';
+      let failed = false;
+      for (const name of Core.splitDRIs(it.v.dri)) {
+        const to = emails.get(name);
+        if (!to) { detail.push({ item: it.id, kind: job.kind, name, status: 'no_email' }); continue; }
+        const msg = taskMailText(job.kind, it, cfg, today, appUrl, name);
+        try {
+          await t.sendMail({ from, to, subject: msg.subject, text: msg.body });
+          sent++;
+          status = 'sent';
+          detail.push({ item: it.id, kind: job.kind, name, email: to, status: 'sent' });
+        } catch (err) {
+          failed = true;
+          console.error(`Task email to ${to} failed:`, err.message);
+          detail.push({ item: it.id, kind: job.kind, name, email: to, status: 'failed', error: String(err.message).slice(0, 200) });
+        }
+      }
+      // A failure is retried next hour unless someone on the item already got it.
+      if (failed && status !== 'sent') continue;
+      await db.pool.query(
+        `INSERT INTO item_mails (item_id, kind, ref, status) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+        [it.id, job.kind, job.ref, status]
+      );
+    }
+  }
+  return { today, sent, detail };
+}
+
 async function lastRun() {
   const r = await db.pool.query(
     `SELECT to_char(run_date, 'YYYY-MM-DD') AS date, started_at, sent, skipped
@@ -119,4 +229,4 @@ async function lastRun() {
   return r.rows[0] || null;
 }
 
-module.exports = { mailEnabled, sendReminders, runDaily, lastRun, TZ };
+module.exports = { mailEnabled, sendReminders, runDaily, runTaskMails, lastRun, TZ };

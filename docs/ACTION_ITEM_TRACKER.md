@@ -70,7 +70,7 @@ The Action Item Tracker collects action items from each department's meeting, or
 ### Organise
 | View | What it shows |
 |---|---|
-| **Overview** | Counts for open, not picked up, overdue, due today, due soon and closed in the last 7 days; progress per department; items needing attention; the DRIs with the most overdue items |
+| **Overview** | Filters for department, review date range, City and Business. Counts for open, not picked up, overdue, due today, due soon and closed in the last 7 days. A drill-down table, **Status by department**: select a department to see its DRIs (or Central team DRIs) with their counts per status, then select a person to see their items grouped by status. Every number opens those items. Below it: progress per department, the DRIs with the most overdue items, and items needing attention. |
 | **Tracker** | The sheet's Tracker tab: items per person and status, plus overdue and total columns. By DRI it is split per department; by Central team DRI it is one table. Select a number to open those items. |
 | **All items** | A table you can sort, filter (search, status, DRI, due bucket, department) and group by any dropdown, person, tag or date field. You can change status or department, or delete, for many items at once, and copy rows as CSV. |
 | **Board** | Kanban columns by status |
@@ -100,6 +100,8 @@ Every item falls into exactly one bucket, worked out in IST:
 - An automatic daily email to every DRI at about 8:45 AM IST, Monday to Saturday
 - Manual sending: "Email all now", or "Send now" for a single DRI
 - Fallback for DRIs without email: a pre-filled email link, a WhatsApp link (`wa.me`), or copy to clipboard
+
+
 
 ---
 
@@ -345,6 +347,7 @@ Users who must change their password can only call `/auth/me`, `/auth/password` 
 |---|---|---|---|
 | POST | `/reminders/send` | Admin plus, Admin | `{names?: [...]}`; always sends, even if today's run already happened |
 | POST | `/cron/daily` | `Authorization: Bearer <CRON_SECRET>` | Sends today's emails once a day and prunes expired sessions |
+| POST | `/cron/hourly` | `Authorization: Bearer <CRON_SECRET>` | Sends each task's own emails that are due (see Task emails); each is sent once |
 | GET | `/healthz` | public | `{ok: true}` for Render's health check |
 
 ### Errors
