@@ -74,6 +74,9 @@
     key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
     logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
     mark: '<rect width="18" height="18" x="3" y="3" rx="4"/><path d="m8 12 3 3 5-6"/>',
+    light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+    dark: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    system: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
     tracker: '<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>'
   };
   function icon(name) {
@@ -201,6 +204,29 @@
     return { x: +xy[0], y: +xy[1], w: m.offsetWidth, h: m.offsetHeight };
   }
   window.addEventListener('resize', function () { placeNavMarker(null); });
+
+  /* ================= theme ================= */
+  var THEMES = [['light', 'Light'], ['dark', 'Dark'], ['system', 'System']];
+  function themePref() { return window.TrackerTheme ? window.TrackerTheme.get() : 'system'; }
+  // Sidebar switch on wide screens; a single button that cycles the three on phones.
+  function themeSwitch() {
+    if (!window.TrackerTheme) return '';
+    var cur = themePref();
+    return '<div class="theme" role="group" aria-label="Theme">' + THEMES.map(function (t) {
+      return '<button class="themebtn" type="button" data-act="theme" data-t="' + t[0] + '" aria-pressed="' + (cur === t[0]) + '"' +
+        (t[0] === 'system' ? ' title="Follow this device\'s setting"' : '') + '>' + icon(t[0]) + '<span>' + t[1] + '</span></button>';
+    }).join('') + '</div>';
+  }
+  function themeCycleBtn() {
+    if (!window.TrackerTheme) return '';
+    var cur = themePref(), label = THEMES.filter(function (t) { return t[0] === cur; })[0][1];
+    return '<button class="iconbtn theme-cycle" type="button" data-act="themecycle" title="Theme: ' + label + '" aria-label="Theme: ' + label + '. Change theme">' + icon(cur) + '</button>';
+  }
+  function setTheme(p) {
+    if (!window.TrackerTheme || p === themePref()) return;
+    var go = function () { window.TrackerTheme.set(p); render(); };
+    if (document.startViewTransition && !calm()) document.startViewTransition(go); else go();
+  }
 
   // Overview numbers count up when the page is opened, not on every refresh.
   function countUp() {
@@ -332,7 +358,9 @@
         return '<button class="nav' + (x[0] === S.view ? ' on' : '') + '" data-act="nav" data-v="' + x[0] + '"' +
           (x[0] === S.view ? ' aria-current="page"' : '') + '>' + icon(x[0]) + '<span>' + esc(x[1]) + '</span></button>';
       }).join('') + '</div>' +
+      themeSwitch() +
       '<div class="me"><div class="who"><b>' + esc(S.user.name) + '</b><span>' + esc(C.ROLE_LABELS[S.user.role]) + '</span></div>' +
+      themeCycleBtn() +
       '<button class="iconbtn" data-act="chpw" title="Change password" aria-label="Change password">' + icon('key') + '</button>' +
       '<button class="iconbtn" data-act="logout" title="Log out" aria-label="Log out">' + icon('logout') + '</button></div></nav>' +
       '<main class="main' + (entering ? ' enter' : '') + '">' + body + '</main></div>';
@@ -1562,6 +1590,12 @@
   var ACT = {
     overlay: function (el, e) { if (e.target === el) closeModal(); },
     close: closeModal,
+    theme: function (el) { setTheme(el.getAttribute('data-t')); },
+    themecycle: function () {
+      var order = THEMES.map(function (t) { return t[0]; }), next = order[(order.indexOf(themePref()) + 1) % order.length];
+      setTheme(next);
+      toast('Theme: ' + THEMES[order.indexOf(next)][1]);
+    },
     logout: function () { api('POST', '/auth/logout').catch(function () {}).then(function () { setToken(''); S.user = null; S.users = null; S.draft = null; renderLogin(); }); },
     chpw: function () { renderChangePassword(false); },
     nav: function (el) { S.view = el.getAttribute('data-v'); S.sel = {}; render(); window.scrollTo(0, 0); },
