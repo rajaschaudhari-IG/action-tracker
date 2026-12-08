@@ -48,7 +48,7 @@ The frontend (GitHub Pages) and the API (Render) are on different sites. Logins 
 3. **GitHub settings:** in this repo's Settings:
    - **Pages** → Source: **GitHub Actions**.
    - **Secrets and variables → Actions → Variables:** add `API_URL` = the Render address.
-   - **Secrets and variables → Actions → Secrets:** add `CRON_SECRET` (copy it from Render → Environment).
+   - No secret to copy: the email workflows prove who they are with a token GitHub signs for each run, and the API accepts runs from the repo in `CRON_GITHUB_REPO`.
 4. **Publish the frontend:** push to `production-frontend`, or run Actions → "Frontend to GitHub Pages" → Run workflow. Then open `https://rajaschaudhari-ig.github.io/action-tracker/`, log in and set your own password.
 5. **Gmail:** turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords, and set `SMTP_USER` and `SMTP_PASS` on Render. Test from Actions → Daily DRI reminders → Run workflow.
 

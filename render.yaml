@@ -17,6 +17,8 @@ services:
         value: production
       - key: APP_TIMEZONE
         value: Asia/Kolkata
+      - key: CRON_GITHUB_REPO   # the email workflows of this repo may call the cron endpoints
+        value: rajaschaudhari-IG/action-tracker
       - key: CRON_SECRET
         generateValue: true
       - key: DATABASE_URL

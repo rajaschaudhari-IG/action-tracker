@@ -121,21 +121,56 @@ api.use((req, res, next) => {
 
 api.get('/healthz', (req, res) => res.json({ ok: true }));
 
-// Cron endpoints: bearer secret, no session.
-function checkCron(req) {
+// Cron endpoints, no session. Two ways in:
+// 1. CRON_SECRET as a bearer token, or
+// 2. a GitHub Actions OIDC token signed by GitHub for the repo in CRON_GITHUB_REPO
+//    (so the scheduled workflows need no shared secret).
+const GH_ISS = 'https://token.actions.githubusercontent.com';
+const CRON_AUD = 'action-tracker-cron';
+const CRON_REPO = (process.env.CRON_GITHUB_REPO || '').trim().toLowerCase();
+let ghKeys = { at: 0, keys: new Map() };
+async function ghKey(kid) {
+  if (!ghKeys.keys.has(kid) && Date.now() - ghKeys.at > 60 * 1000) {
+    const r = await fetch(GH_ISS + '/.well-known/jwks', { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new HttpError(503, 'Could not load GitHub signing keys');
+    const { keys } = await r.json();
+    ghKeys = { at: Date.now(), keys: new Map(keys.filter((k) => k.kty === 'RSA' && k.kid)
+      .map((k) => [k.kid, crypto.createPublicKey({ key: k, format: 'jwk' })])) };
+  }
+  return ghKeys.keys.get(kid);
+}
+async function isGithubCron(tok) {
+  const parts = tok.split('.');
+  if (!CRON_REPO || parts.length !== 3) return false;
+  let head, claims;
+  try {
+    head = JSON.parse(Buffer.from(parts[0], 'base64url').toString());
+    claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+  } catch (e) { return false; }
+  if (head.alg !== 'RS256' || typeof head.kid !== 'string') return false;
+  const key = await ghKey(head.kid);
+  if (!key || !crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), key, Buffer.from(parts[2], 'base64url'))) return false;
+  const now = Date.now() / 1000;
+  return claims.iss === GH_ISS && claims.aud === CRON_AUD
+    && String(claims.repository || '').toLowerCase() === CRON_REPO
+    && typeof claims.exp === 'number' && claims.exp > now && (claims.nbf || 0) <= now + 60;
+}
+async function checkCron(req) {
   const secret = process.env.CRON_SECRET || '';
   const got = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
   const h = (s) => crypto.createHash('sha256').update(s).digest();
-  if (!secret || !crypto.timingSafeEqual(h(secret), h(got))) throw new HttpError(401, 'Bad cron secret');
+  if (secret && crypto.timingSafeEqual(h(secret), h(got))) return;
+  if (await isGithubCron(got)) return;
+  throw new HttpError(401, 'Bad cron credentials');
 }
 api.post('/cron/daily', a(async (req, res) => {
-  checkCron(req);
+  await checkCron(req);
   const result = await mailer.runDaily({ force: req.query.force === '1' });
   res.json(result);
 }));
 // Hourly: per-task emails (3 hours after adding, 3 days and 1 day before the ETA).
 api.post('/cron/hourly', a(async (req, res) => {
-  checkCron(req);
+  await checkCron(req);
   res.json(await mailer.runTaskMails());
 }));
 
