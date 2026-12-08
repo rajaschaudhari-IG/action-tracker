@@ -1,0 +1,41 @@
+name: Checks
+
+# Runs on every push and pull request: installs dependencies, checks every script parses,
+# and validates the default configuration with the real validation code.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Syntax check
+        run: npm run check
+      - name: Default config passes validation
+        run: |
+          node -e "
+            const Core = require('./shared/core');
+            const { cleanConfig, cleanItem } = require('./src/validate');
+            const cfg = cleanConfig(Core.clone(Core.DEFAULT_CONFIG));
+            if (cfg.doneStatus !== 'Finished') throw new Error('doneStatus is ' + cfg.doneStatus);
+            let refused = false;
+            try { cleanItem({ dept: cfg.departments[0], v: { topic: 'x' } }, cfg, { strict: true }); } catch (e) { refused = true; }
+            if (!refused) throw new Error('required fields were not enforced');
+            console.log('Config OK:', cfg.fields.length, 'fields,', cfg.taskMails.length, 'email rules');
+          "

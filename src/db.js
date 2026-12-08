@@ -52,8 +52,9 @@ CREATE TABLE IF NOT EXISTS people (
   email TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT ''
 );
--- One row per task email already handled: kind is created / due3 / due1, ref is the ETA it was
--- sent for (so a moved ETA gets fresh reminders), status is sent / no_email / skipped.
+-- One row per task email already handled: kind is the rule (after:3, before:1, overdue:2) or
+-- 'created' for bulk uploads that skip the new-task email; ref is the ETA it was sent for
+-- (so a moved ETA gets fresh emails); status is sent / no_email / skipped.
 CREATE TABLE IF NOT EXISTS item_mails (
   item_id UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,

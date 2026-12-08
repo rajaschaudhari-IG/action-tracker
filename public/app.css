@@ -296,7 +296,6 @@ label.f input, label.f select, label.f textarea { width: 100%; }
 
 /* chips / badges */
 .badge { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 6px; font-size: 12px; background: var(--raised); color: var(--text-2); white-space: nowrap; }
-.b-overdue { color: var(--late); }
 .chip {
   display: inline-flex; align-items: center; height: 24px; padding: 0 8px; margin: 2px; border-radius: 6px;
   border: 1px solid var(--line-strong); background: var(--card); color: var(--text-2); cursor: pointer; font-size: 12px;
@@ -391,7 +390,6 @@ pre.msg {
 .err { color: var(--late); margin: 4px 0 8px; min-height: 20px; font-size: 13px; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes fade-out { to { opacity: 0; } }
-@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
 @keyframes drop { to { opacity: 0; transform: translateY(6px) scale(0.985); } }
 /* Page arrival: the main blocks settle in order, total stagger capped at 200 ms. */
@@ -445,7 +443,7 @@ td:last-child { min-width: 200px; }
 @media (max-width: 600px) { .fgrid { grid-template-columns: 1fr; } }
 .fgrid .first { order: -1; }
 
-/* ---------- sheet logic: ongoing, not picked, tracker matrix ---------- */
+/* ---------- not picked, on hold, segmented control, tracker matrix ---------- */
 .dot-notpicked { background: var(--text-3); }
 .due-ongoing { color: var(--accent); } .due-ongoing i { background: var(--accent); }
 

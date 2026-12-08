@@ -1,9 +1,9 @@
 # Action Item Tracker: Full Software Documentation
 
-**Owner:** Rajas Chaudhari (Program Manager, CEO meetings)
+**Owner:** Program Manager (CEO meetings)
 **Version:** 1.0
 **Stack:** Node.js 22 + Express · PostgreSQL (Neon) · Vanilla JS single-page app
-**Hosting:** Render Free (app) + Neon Free (database) + GitHub Actions (daily scheduler) + Gmail SMTP (emails). Every part is free and none of it expires.
+**Hosting:** GitHub Pages (frontend) + Render Free (API) + Neon Free (database) + GitHub Actions (hourly email job and Pages deploy) + Gmail (SMTP to send, IMAP to read replies). Every part is free and none of it expires.
 
 ---
 
@@ -18,7 +18,7 @@
 7. [Configuration and custom fields](#7-configuration-and-custom-fields)
 8. [API reference](#8-api-reference)
 9. [Bulk upload rules](#9-bulk-upload-rules)
-10. [Daily reminders](#10-daily-reminders)
+10. [Emails and reminders](#10-emails-and-reminders)
 11. [Security](#11-security)
 12. [Deployment guide](#12-deployment-guide)
 13. [Environment variables](#13-environment-variables)
@@ -31,7 +31,7 @@
 
 ## 1. Overview
 
-The Action Item Tracker collects action items from each department's meeting, organises them in several views, and reminds every DRI (Directly Responsible Individual) each day about overdue and upcoming work.
+The Action Item Tracker collects action items from each department's meeting, organises them in several views, emails each DRI (Directly Responsible Individual) about each task on a schedule you set (plus a daily digest), and adds replies to those emails to the task as status notes.
 
 **Departments (default):** one per tab of the "Action Items" Google Sheet: Sales, Accelerate OPS, Product, Lender Management, Hiring Team, Finance Sync, Central Team, Central Team Adhoc. An Admin plus can add, rename or remove departments.
 
@@ -41,11 +41,11 @@ The Action Item Tracker collects action items from each department's meeting, or
 - The **first** status means nobody has picked the item up yet. It is highlighted on the Overview and in the Tracker.
 - **Finished** is the done status.
 - **Deprioritised** is an *on hold* status: it never goes overdue and gets no ETA emails. An Admin plus can mark any status as on hold.
-- Older data is moved over once, automatically: Continuous task (Not Picked) → Not picked; WIP and Continuous task (Picked) → Picked; Completed → Finished.
+- Older data is moved over once, automatically (config version 2), if the status list still holds only the old statuses: Continuous task (Not Picked) → Not picked; WIP and Continuous task (Picked) → Picked; Completed → Finished. The same step makes City a dropdown and Topic, City and Business required.
 
-**Adding an item:** Topic, City and Business are required (an Admin plus can mark other fields required). City is a dropdown: Mumbai, Hyderabad, Pune, Chennai, Bangalore, Kolkata, Delhi, Global. **Assigned by** is filled in automatically with the name of whoever adds the item. The ETA defaults to 7 days from today (configurable) if left unchanged.
+**Adding an item:** Topic, City and Business are required (an Admin plus can mark other fields required). City is a dropdown: Mumbai, Hyderabad, Pune, Chennai, Bangalore, Kolkata, Delhi, Global. **Assigned by** is filled in automatically with the name of whoever adds the item. The ETA defaults to 7 days from today (configurable) if left unchanged. Bulk uploads only need a Topic. Setting the default ETA to 0 turns it off.
 
-**Filters:** every view (Overview, Tracker, All items, Board, By DRI) has the same filter bar: Department, City, Business, DRI, Central team DRI, Status, a Review date range and an ETA range.
+**Filters:** every view (Overview, Tracker, All items, Board, By DRI) has the same filter bar: Department, City, Business (and any other dropdown field), DRI, Central team DRI, Status, a Review date range and an ETA range.
 
 **Central team DRI:** the central-team person who follows up on an item. The Tracker and By DRI views can count and group by Central team DRI. Each day's reminder to a Central team DRI also lists the overdue or due-today items they follow up on.
 
@@ -60,7 +60,7 @@ The Action Item Tracker collects action items from each department's meeting, or
 
 ### Capture
 - **Bulk upload** from `.xlsx`, `.xls`, `.csv` or `.tsv` files, or rows pasted directly from Excel or Google Sheets
-- **Automatic column matching.** For example, "Owner" maps to DRI and "Due Date" maps to Completion Date.
+- **Automatic column matching.** For example, "Owner" maps to DRI and "Due Date" maps to ETA (Closure date).
 - **One sheet per department** is supported: the sheet name is used as the department (the longest matching department name wins)
 - **The whole "Action Items" workbook imports in one go** (download it as .xlsx):
   - Meeting tabs become items.
@@ -70,17 +70,24 @@ The Action Item Tracker collects action items from each department's meeting, or
   - Review dates in the future are flagged as likely typos.
 - **Duplicate skipping**, where a duplicate means the same department, topic and DRI
 - **DRI contacts** are captured from "DRI Email" and "DRI Phone" columns
+- **City spellings** like Bengaluru, Bombay or Gurgaon are mapped to the City options (see §9)
+- **New-task emails are off for uploads** unless you tick "Email each DRI about these as new tasks", so moving the sheet over doesn't email everyone. ETA emails still apply.
 - **Manual add and edit** through a form generated from the current field list
 
 ### Organise
 | View | What it shows |
 |---|---|
-| **Overview** | Filters for department, review date range, City and Business. Counts for open, not picked up, overdue, due today, due soon and closed in the last 7 days. A drill-down table, **Status by department**: select a department to see its DRIs (or Central team DRIs) with their counts per status, then select a person to see their items grouped by status. Every number opens those items. Below it: progress per department, the DRIs with the most overdue items, and items needing attention. |
+| **Overview** | The common filter bar. Counts for open, not picked up, overdue, due today, due soon and closed in the last 7 days. A drill-down table, **Status by department**: select a department to see its DRIs (or Central team DRIs) with their counts per status, then select a person to see their items grouped by status. Every number opens those items. Below it: progress per department, the 8 DRIs with the most overdue items, and items needing attention (overdue or due today). |
 | **Tracker** | The sheet's Tracker tab: items per person and status, plus overdue and total columns. By DRI it is split per department; by Central team DRI it is one table. Select a number to open those items. |
-| **All items** | A table you can sort, filter (search, status, DRI, due bucket, department) and group by any dropdown, person, tag or date field. You can change status or department, or delete, for many items at once, and copy rows as CSV. |
-| **Board** | Kanban columns by status |
-| **By DRI** | One card per person listing their open items |
+| **All items** | A table you can sort, filter (search, due bucket and the common filter bar) and group by department, due bucket or any dropdown, person, tag or date field. You can change status or department, or delete, for many items at once, and copy rows as CSV. |
+| **Board** | Kanban columns by status. Drag a card to change its status (Edit users are asked for a note). |
+| **By DRI** | One card per person listing their open items; switch between DRI and Central team DRI |
 | **Reminders** | The daily message for each DRI, with Email, WhatsApp, Copy and Send now buttons |
+| **Bulk upload** | Upload a file or pasted rows (Admin plus, Admin, Edit plus) |
+| **Fields & setup** | Departments, statuses, fields and the email schedule (Admin plus) |
+| **Users & roles** | Add users, set roles and departments, reset passwords (Admin plus) |
+
+The page has light, dark and system themes. The choice is kept in the browser.
 
 ### Due buckets
 Every item falls into exactly one bucket, worked out in IST:
@@ -89,11 +96,11 @@ Every item falls into exactly one bucket, worked out in IST:
 |---|---|
 | Done | Status equals the configured "done" status |
 | On hold | Status is one of the on-hold statuses (default: Deprioritised); never overdue |
-| Overdue | Completion Date is before today |
-| Due today | Completion Date is today |
+| Overdue | ETA is before today |
+| Due today | ETA is today |
 | Due soon | Within the next *N* days (default 3, configurable) |
 | Later | Further out |
-| No date | No Completion Date set |
+| No date | No ETA set |
 
 ### Status updates and audit trail
 - Every status change saves who made it, when, the new status, and an optional note
@@ -104,12 +111,10 @@ Every item falls into exactly one bucket, worked out in IST:
 ### Reminders
 - Fully editable in **Fields & setup → Reminders**: the list of per-task emails (N hours after it is added, N days before the ETA, N days after the ETA), the hour emails go out (IST), and which days the daily digest is sent
 - Default: an email 3 hours after an item is added, 3 days and 1 day before its ETA, and a daily digest Monday to Saturday at 9 AM IST
-- **Replies become status notes:** each task email has a tag like `[#1a2b3c4d]` in its subject. When the DRI replies, the reply text is added to the item as a status note (marked "email reply" in its history). If the reply's first line is `Status: Picked` (or any other status), the status changes too. The app reads the Gmail inbox of `SMTP_USER` over IMAP with the same App Password. Replies to the daily digest are not captured
-- An automatic daily email to every DRI (the digest)
+- **Replies become status notes:** each task email has a tag like `[#1a2b3c4d]` in its subject. When the DRI replies, the reply text is added to the item as a status note (marked "email reply" in its history). If the reply's first line is `Status: Picked` (or any other status), the status changes too. The app reads the Gmail inbox of `SMTP_USER` over IMAP with the same App Password. Only replies sent from the email of a DRI contact or an active user count, and only unread mail from the last 14 days (40 per hourly run). Quoted text is removed. A reply can't set the status back to Not picked. Handled mail is marked read. Replies to the daily digest are not captured
+- The daily digest: one email per DRI (and per Central team DRI with items to follow up) on the chosen days, from the chosen hour
 - Manual sending: "Email all now", or "Send now" for a single DRI
 - Fallback for DRIs without email: a pre-filled email link, a WhatsApp link (`wa.me`), or copy to clipboard
-
-
 
 ---
 
@@ -124,18 +129,18 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 | Bulk upload | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
 | Bulk status / move / delete | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
 | Update status + note | ✅ (any status) | ✅ (any status) | ✅ (any status) | ✅ any except back to the first ("not picked") status | ❌ |
-| Reminders tab, DRI contacts | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
+| Reminders tab, DRI contacts | ✅ | ✅ | ✅ (reminders for own depts; all contacts) | ❌ | ❌ |
 | "Email all now" / "Send now" | ✅ | ✅ | ❌ | ❌ | ❌ |
-| **Fields & setup** (fields, departments, statuses) | ✅ | ❌ | ❌ | ❌ | ❌ |
+| **Fields & setup** (fields, departments, statuses, email schedule) | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Users & roles** (create, assign, reset, deactivate) | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Delete all done items / delete everything | ✅ | ❌ | ❌ | ❌ | ❌ |
 
 **Rules**
 - **Edit plus** must have at least one department.
 - **Edit** and **View** with no departments picked can see all departments.
-- An **Edit** user must write a note when marking a task Completed. The note is optional for other statuses.
+- An **Edit** user must write a note when marking a task Finished (the done status). The note is optional for other statuses.
 - There must always be **at least one active Admin plus**. The server blocks demoting or deactivating the last one.
-- Role and department changes apply on the user's **next request**, because the server reloads the user on every call. Deactivating a user or resetting their password logs them out immediately.
+- Role and department changes apply on the user's **next request**, because the server reloads the user on every call. Deactivating a user or resetting their password logs them out immediately. Changing your own password logs out your other devices.
 
 ---
 
@@ -143,8 +148,8 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 
 ```
 ┌──────────────────────────┐
-│  GitHub Pages (SPA)      │  index.html + app.js + app.css + shared/core.js + config.js
-│  login · views · upload  │  SheetJS (cdnjs) parses Excel in the browser
+│  GitHub Pages (SPA)      │  index.html + theme.js + app.js + app.css + shared/core.js + config.js
+│  login · views · upload  │  SheetJS (cdnjs) parses Excel in the browser · IBM Plex fonts (Google Fonts)
 └────────────┬─────────────┘
              │ HTTPS · CORS · Authorization: Bearer <token> · X-Requested-With header
              ▼
@@ -153,19 +158,19 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 │  • CORS for Pages origin │
 │  • /api/* JSON API       │  helmet CSP · rate-limited login · bcrypt
 │  • role + dept checks    │  login tokens: SHA-256 stored in Postgres
-│  • reminder mailer       │  nodemailer → Gmail SMTP
+│  • mailer + reply reader │  nodemailer → Gmail SMTP · imapflow → Gmail IMAP
 └────────────┬─────────────┘
              │ TLS (pooled connection)
              ▼
 ┌──────────────────────────┐
 │  Neon Free Postgres      │  users · items (JSONB values) · settings
-│  (Singapore region)      │  people · reminder_runs · session
+│  (Singapore region)      │  people · item_mails · reminder_runs · session
 └──────────────────────────┘
 
-┌──────────────────────────┐   POST /api/cron/daily (GitHub OIDC token)  
+┌──────────────────────────┐   POST /api/cron/hourly (GitHub OIDC token)
 │  GitHub Actions (cron)   │ ─────────────────────────────────────────▶ app
-│  08:45 IST, Mon–Sat      │   wakes the free service, sends emails,
-└──────────────────────────┘   prunes expired sessions
+│  every hour at :05       │   reads email replies, sends due task emails,
+└──────────────────────────┘   sends the digest at its hour, prunes sessions
 ```
 
 ### Design decisions
@@ -176,7 +181,7 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 | **Custom fields stored as JSONB (`items.v`)** | Adding a field is a settings change, not a database migration |
 | **`shared/core.js` used by browser and server** | Permissions, due buckets and reminder text can never disagree between the two |
 | **Sessions in Postgres, not memory** | Survive restarts and the free tier going to sleep |
-| **No background interval jobs in the app** | Lets Neon scale to zero, saving free compute hours. The daily job comes from outside (GitHub Actions). |
+| **No background interval jobs in the app** | Lets the free service and Neon sleep between runs. The hourly job comes from outside (GitHub Actions). |
 | **Excel parsed in the browser** | Keeps the server light; it receives clean JSON, which it validates again |
 | **Plain JavaScript frontend, no build step** | Nothing to compile; fast to change |
 
@@ -184,11 +189,11 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 
 | Layer | Technology |
 |---|---|
-| Frontend | HTML, CSS (light and dark mode), vanilla JS, SheetJS 0.18.5, Inter font |
-| Backend | Node 22, Express 4, helmet, express-rate-limit, bcryptjs, nodemailer, pg |
+| Frontend | HTML, CSS (light, dark and system themes), vanilla JS, SheetJS 0.18.5, IBM Plex Sans and IBM Plex Mono (Google Fonts) |
+| Backend | Node 22, Express 4, helmet, express-rate-limit, bcryptjs, nodemailer, imapflow, mailparser, pg, dotenv |
 | Database | PostgreSQL 16 (Neon) |
-| Scheduler | GitHub Actions `schedule` |
-| Email | Gmail SMTP with an App Password |
+| Scheduler | GitHub Actions `schedule` (hourly) |
+| Email | Gmail SMTP to send, Gmail IMAP to read replies, with one App Password |
 
 ---
 
@@ -198,22 +203,35 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 action-tracker/
 ├── src/
 │   ├── server.js        Express app: middleware, auth, all API routes, static hosting, error handler
-│   ├── db.js            pg pool, schema (auto-created at startup), config get/save, first-admin bootstrap
-│   ├── validate.js      Cleans config, items and notes; HttpError
-│   └── mailer.js        Builds and sends the daily DRI emails; records each run
+│   ├── db.js            pg pool, schema (auto-created at startup), config get/save, version-2 config migration, first-admin bootstrap
+│   ├── validate.js      Cleans config (including email rules), items, notes and contacts; HttpError
+│   └── mailer.js        Daily digest, per-task emails, reading replies over IMAP, and the hourly run (runHourly)
 ├── shared/
 │   └── core.js          Roles, permissions, default config, dates, due buckets, reminder text (works in browser and Node)
 ├── public/
 │   ├── index.html       App shell
+│   ├── theme.js         Light / dark / system theme, set before first paint
+│   ├── config.js        API address (overwritten by the Pages build)
 │   ├── app.js           The whole UI: login, views, editor, upload, users, reminders
 │   └── app.css          Styles
 ├── scripts/
 │   ├── create-admin.js  Create or reset an Admin plus (lockout recovery)
-│   └── send-reminders.js  Send today's reminders from the command line
-├── .github/workflows/
-│   └── daily-reminders.yml  Free daily trigger
-├── render.yaml          Render Blueprint (free web service)
+│   └── send-reminders.js  Send today's digest from the command line
+├── docs/
+│   └── ACTION_ITEM_TRACKER.md  This document
+├── .github/
+│   ├── workflows/
+│   │   ├── task-emails.yml      Hourly: replies, task emails, daily digest
+│   │   ├── daily-reminders.yml  Sends the digest on demand (manual only)
+│   │   ├── pages.yml            Publishes the frontend to GitHub Pages
+│   │   └── ci.yml               Checks: npm install, npm run check, default-config validation (every push and PR)
+│   ├── dependabot.yml   Monthly npm and GitHub Actions updates, as PRs to development
+│   ├── ISSUE_TEMPLATE/  Bug report and feature request forms
+│   └── pull_request_template.md
+├── render.yaml          Render Blueprint (free web service, API only, from production-backend)
 ├── .env.example         Template for local environment variables
+├── .editorconfig        Editor settings (UTF-8, LF line endings)
+├── SECURITY.md          How to report a security problem
 ├── package.json / package-lock.json
 └── README.md            Short deploy guide
 ```
@@ -240,16 +258,16 @@ All tables are created automatically on startup with `CREATE TABLE IF NOT EXISTS
 ### `items`
 | Column | Type | Notes |
 |---|---|---|
-| id | UUID PK | generated by the server |
+| id | UUID PK | generated by the database |
 | dept | TEXT | indexed |
-| v | JSONB | field values, keyed by field key (`topic`, `created`, `dri`, `due`, `status`, `f_priority`, …) |
-| notes | JSONB | `[{at, by, byName, status, text}]`, last 50 kept |
+| v | JSONB | field values, keyed by field key (`created`, `f_city`, `f_business`, `topic`, `dri`, `central`, `due`, `status`, `f_notes`, `f_assigned`, …) |
+| notes | JSONB | `[{at, by, byName, status, text, via?}]`, newest first, last 50 kept; `via: "email"` marks email replies |
 | done_at | TIMESTAMPTZ | set when the item enters the done status |
 | created_at, updated_at | TIMESTAMPTZ | |
 | created_by, updated_by | INT → users | set to null if the user is deleted |
 
 ### `settings`
-Key–value store. The key `config` holds the field list, departments, statuses and reminder settings (see §7).
+Key–value store. The key `config` holds the field list, departments, statuses, on-hold statuses and the email schedule (see §7).
 
 ### `people` (DRI contacts)
 | Column | Notes |
@@ -257,36 +275,73 @@ Key–value store. The key `config` holds the field list, departments, statuses 
 | key | the name with everything except lowercase letters and digits removed (`"Priya Sharma"` → `priyasharma`) |
 | name, email, phone | |
 
+### `item_mails` (task emails already handled)
+| Column | Notes |
+|---|---|
+| item_id | UUID → items, deleted with the item |
+| kind | the rule, e.g. `after:3`, `before:1`, `overdue:2`; `created` marks bulk-uploaded items that get no "new task" email |
+| ref | the ETA the email was sent for ('' for "after" emails), so a moved ETA gets fresh emails |
+| status | `sent`, `no_email` or `skipped` |
+| sent_at | TIMESTAMPTZ |
+
+Primary key (item_id, kind, ref): each email is sent once.
+
 ### `reminder_runs`
 One row per day (`run_date` PK) with counts of sent and skipped emails and the detail for each DRI. Prevents duplicate daily sends.
 
 ### `session`
-Login sessions: one row per bearer token (`sid` is the SHA-256 of the token, `sess` holds `{uid}`). Expired rows are cleared by the daily job.
+Login sessions: one row per bearer token (`sid` is the SHA-256 of the token, `sess` holds `{uid}`). Expired rows are cleared each time the digest job runs.
 
 ---
 
 ## 7. Configuration and custom fields
 
-Stored in `settings.config`:
+Stored in `settings.config` (the defaults):
 
 ```json
 {
-  "departments": ["Sales", "Product", "Lender Side", "HR / TA"],
+  "version": 2,
+  "departments": ["Sales", "Accelerate OPS", "Product", "Lender Management", "Hiring Team",
+                  "Finance Sync", "Central Team", "Central Team Adhoc"],
   "fields": [
-    {"key": "topic",   "label": "Action Item Topic", "type": "text",   "builtin": true},
-    {"key": "created", "label": "Creation Date",     "type": "date",   "builtin": true},
-    {"key": "dri",     "label": "DRI",               "type": "person", "builtin": true},
-    {"key": "due",     "label": "Completion Date",   "type": "date",   "builtin": true},
-    {"key": "status",  "label": "Status",            "type": "select", "builtin": true,
-     "options": ["Not Started", "Picked", "In Progress", "Blocked", "Completed"]},
-    {"key": "f_priority", "label": "Priority", "type": "select", "options": ["High", "Medium", "Low"]}
+    {"key": "created",    "label": "Review date",        "type": "date",   "builtin": true},
+    {"key": "f_city",     "label": "City",               "type": "select", "required": true,
+     "options": ["Mumbai", "Hyderabad", "Pune", "Chennai", "Bangalore", "Kolkata", "Delhi", "Global"]},
+    {"key": "f_business", "label": "Business",           "type": "select", "required": true,
+     "options": ["DIY", "Lending", "DMP", "Global"]},
+    {"key": "topic",      "label": "Topic",              "type": "text",   "builtin": true, "required": true},
+    {"key": "dri",        "label": "DRI",                "type": "person", "builtin": true},
+    {"key": "central",    "label": "Central team DRI",   "type": "person", "builtin": true},
+    {"key": "due",        "label": "ETA (Closure date)", "type": "date",   "builtin": true},
+    {"key": "status",     "label": "Status",             "type": "select", "builtin": true,
+     "options": ["Not picked", "Picked", "Blocked", "Deprioritised", "Finished"]},
+    {"key": "f_notes",    "label": "Notes",              "type": "longtext"},
+    {"key": "f_assigned", "label": "Assigned by",        "type": "person"}
   ],
-  "doneStatus": "Completed",
+  "doneStatus": "Finished",
+  "quietStatuses": ["Deprioritised"],
   "soonDays": 3,
-  "sender": "Rajas · PMO",
-  "includeLater": true
+  "sender": "PMO",
+  "includeLater": true,
+  "defaultEtaDays": 7,
+  "mailHour": 9,
+  "digest": {"on": true, "days": [1, 2, 3, 4, 5, 6]},
+  "taskMails": [{"type": "after", "n": 3}, {"type": "before", "n": 3}, {"type": "before", "n": 1}]
 }
 ```
+
+### Settings
+| Key | Meaning |
+|---|---|
+| `doneStatus` | The done status |
+| `quietStatuses` | On-hold statuses (shown as "On hold"): never overdue, no ETA emails. Can't include the done status |
+| `soonDays` | "Due soon" window, 0–30 days |
+| `sender` | "Signed as" name in emails, default PMO |
+| `includeLater` | Digest also lists later, no-date and on-hold items |
+| `defaultEtaDays` | ETA for a new task, 0–365 days from today (0 = none) |
+| `mailHour` | Hour (IST, 0–23) from which the digest and ETA emails go out |
+| `digest` | `on` and `days` (0 = Sunday) |
+| `taskMails` | Up to 12 rules: `after` N hours (1–168), `before` N days (0–60; 0 = on the ETA day), `overdue` N days after the ETA (1–60) |
 
 ### Field types
 | Type | Input | Stored as |
@@ -294,16 +349,17 @@ Stored in `settings.config`:
 | `text` | single line | string (≤ 500 chars; topic ≤ 1000) |
 | `longtext` | text area | string (≤ 5000) |
 | `date` | date picker | `YYYY-MM-DD` |
-| `select` | dropdown | string from `options` |
-| `tags` | comma list with suggestions | array of strings (≤ 30) |
-| `person` | name with suggestions; separate several names with commas | string |
+| `select` | dropdown | string from `options` (other values are dropped; an unknown Status is an error) |
+| `tags` | comma list with suggestions | array of strings (≤ 30, each ≤ 60 chars) |
+| `person` | name with suggestions; separate several names with commas | string (≤ 200) |
 | `number` | number | number |
 
 ### Rules
-- Built-in fields can be renamed and hidden but not deleted (Topic can't be hidden).
-- Custom field keys are created automatically as `f_<label>`.
-- At most 40 fields and 50 departments.
+- Built-in fields (Topic, Review date, DRI, Central team DRI, ETA, Status) can be renamed and hidden but not deleted, and their type is fixed. Topic can't be hidden and is always required. Any other field can be marked Required, except Assigned by, which is filled in automatically. Hidden fields are never required.
+- Custom field keys are created automatically as `f_` plus the label in lowercase, with other characters turned into `_` (at most 36 characters; a number is added if the key is taken).
+- At most 40 fields, 50 departments, 100 options per dropdown and 12 task email rules.
 - A department can't be removed while it still has tasks. Renaming a department updates every task and every user's department list in one database transaction.
+- Renaming a status updates every item. Items whose status is removed go back to the first status.
 - If the done status is removed, the last status option becomes the done status.
 
 ---
@@ -314,36 +370,38 @@ Base path: `/api`. Every request and response is JSON.
 **Every non-GET request needs** the header `X-Requested-With: fetch` (CSRF protection).
 Authentication uses a bearer token: `POST /auth/login` returns `{user, token}` and the browser sends `Authorization: Bearer <token>` on every call. Only the token's SHA-256 is stored (in the `session` table). Tokens last 30 days and slide forward with use.
 
+"Managers" below means Admin plus, Admin and Edit plus.
+
 ### Auth
 | Method | Path | Who | Body | Returns |
 |---|---|---|---|---|
-| POST | `/auth/login` | public (10 attempts / 15 min per IP) | `{email, password}` | `{user}` |
+| POST | `/auth/login` | public (10 failed attempts / 15 min per IP) | `{email, password}` | `{user, token}` |
 | POST | `/auth/logout` | any | – | `{ok}` |
 | GET | `/auth/me` | logged in | – | `{user}` |
-| POST | `/auth/password` | logged in | `{current, next}` (8+ chars) | `{ok}` |
+| POST | `/auth/password` | logged in | `{current, next}` (8+ chars, must differ) | `{ok}`; logs out your other sessions |
 
 Users who must change their password can only call `/auth/me`, `/auth/password` and `/auth/logout`. Everything else returns 403.
 
 ### Data and items
 | Method | Path | Who | Body / notes |
 |---|---|---|---|
-| GET | `/data` | any | `{user, config, items (scoped to the user's departments), people, mailEnabled, today, lastReminderRun}` |
-| POST | `/items` | Admin plus, Admin, Edit plus (own depts) | `{dept, v, note?}` |
-| PUT | `/items/:id` | same | `{dept, v, note?}`; a status change adds a note entry |
-| PATCH | `/items/:id/status` | anyone allowed to update status | `{status, note?}`; Edit users cannot move an item back to the first status, and need a note for Completed |
+| GET | `/data` | any | `{user, config, items (scoped to the user's departments), people (managers only, else []), userNames (active users), mailEnabled, today, lastReminderRun (managers only)}` |
+| POST | `/items` | Admin plus, Admin, Edit plus (own depts) | `{dept, v, note?}` → `{item}`. Required fields are checked, Assigned by is set to the caller, and an empty ETA becomes today + `defaultEtaDays` |
+| PUT | `/items/:id` | same | `{dept, v, note?}` → `{item}`; Assigned by never changes; a status change adds a note entry |
+| PATCH | `/items/:id/status` | anyone allowed to update status | `{status, note?}` → `{item}`. View users get 403. Edit users cannot move an item back to the first status (400) and need a note for the done status (Finished) |
 | DELETE | `/items/:id` | Admin plus, Admin, Edit plus (own depts) | – |
-| POST | `/items/bulk` | same | `{items: [{dept, v}]}` (≤ 3000 per request) → `{inserted, rejected: [{row, error}]}` |
-| POST | `/items/bulk-delete` | same | `{ids}`; only deletes items the user may edit |
-| POST | `/items/bulk-update` | same | `{ids, status}` or `{ids, dept}` |
+| POST | `/items/bulk` | same | `{items: [{dept, v, note?}], notify?}` (≤ 3000) → `{inserted, duplicates, rejected: [{row, error}]}`. Only Topic is required. Empty Assigned by becomes the uploader. Without `notify: true` the items get no "new task" email |
+| POST | `/items/bulk-delete` | same | `{ids}` (≤ 5000) → `{deleted}`; only deletes items the user may edit |
+| POST | `/items/bulk-update` | same | `{ids, status}` or `{ids, dept}` → `{updated}` |
 | POST | `/items/delete-done` | Admin plus | – |
 | POST | `/items/delete-all` | Admin plus | `{confirm: "DELETE"}` |
 
 ### Config, contacts, users
 | Method | Path | Who | Body |
 |---|---|---|---|
-| PUT | `/config` | Admin plus | `{config, renames?: {"Old": "New"}}` |
+| PUT | `/config` | Admin plus | `{config, renames?: {"Old": "New"}, statusRenames?: {"Old": "New"}}` → `{config}` |
 | PUT | `/people` | managers | `{name, email, phone}` (insert or update) |
-| POST | `/people/bulk` | managers | `{people: [...]}`; only fills in empty email or phone |
+| POST | `/people/bulk` | managers | `{people: [...]}` (≤ 3000) → `{saved, errors}`; only fills in empty email or phone |
 | DELETE | `/people/:key` | managers | – |
 | GET | `/users` | Admin plus | – |
 | POST | `/users` | Admin plus | `{name, email, role, departments, password?}` → `{id, tempPassword}` |
@@ -353,13 +411,13 @@ Users who must change their password can only call `/auth/me`, `/auth/password` 
 ### Reminders and system
 | Method | Path | Who | Notes |
 |---|---|---|---|
-| POST | `/reminders/send` | Admin plus, Admin | `{names?: [...]}`; always sends, even if today's run already happened |
-| POST | `/cron/daily` | `Authorization: Bearer <GitHub OIDC token or CRON_SECRET>` | Sends today's emails once a day and prunes expired sessions |
-| POST | `/cron/hourly` | `Authorization: Bearer <GitHub OIDC token or CRON_SECRET>` | Sends each task's own emails that are due (see Task emails); each is sent once |
-| GET | `/healthz` | public | `{ok: true}` for Render's health check |
+| POST | `/reminders/send` | Admin plus, Admin | `{names?: [...]}` → `{today, sent, skipped, detail}`; always sends; 400 if email is not set up |
+| POST | `/cron/daily` | `Authorization: Bearer <GitHub OIDC token or CRON_SECRET>` | Sends the digest once a day (`?force=1` sends again) and prunes expired sessions. Used by the manual workflow only |
+| POST | `/cron/hourly` | `Authorization: Bearer <GitHub OIDC token or CRON_SECRET>` | Reads email replies, sends due task emails (each once), and sends the digest on digest days once the digest hour has passed. Called by task-emails.yml |
+| GET | `/healthz` (also `/healthz` at the site root) | public | `{ok: true}`; Render checks the root one |
 
 ### Errors
-`{ "error": "message" }`. Status codes: `400` invalid input · `401` not logged in · `403` not allowed · `404` not found · `429` too many login attempts · `500` server error (details are logged on the server, never sent to the browser).
+`{ "error": "message" }`. Status codes: `400` invalid input · `401` not logged in, or bad cron credentials · `403` not allowed · `404` not found · `429` too many login attempts · `500` server error (details are logged on the server, never sent to the browser) · `503` GitHub signing keys could not be loaded.
 
 ---
 
@@ -371,71 +429,96 @@ Headers are compared after lowercasing them and removing everything except lette
 | Field | Recognised headers |
 |---|---|
 | Department | department, dept, team, function, vertical, bu, business unit |
-| Action Item Topic | action item topic, action item(s), action, task(s), topic, item, description, action point(s), AP, todo |
-| Creation Date | creation date, created, created on, date, meeting date, raised on, start date |
+| Topic | action item topic, action item(s), action, task(s), topic, item, description, action point(s), AP, todo |
+| Review date | review date, reviewed on, creation date, created, created on, date, meeting date, raised on, start date |
 | DRI | DRI, owner, assignee, assigned to, responsible, POC, SPOC |
-| Completion Date | completion date, due date, due, deadline, target date, ETA, TAT, closure date, end date |
+| Central team DRI | central team DRI, central DRI, central team, PMO DRI, follow up by |
+| ETA (Closure date) | ETA (closure date), completion date, due date, due, deadline, target date, ETA, TAT, closure date, end date |
 | Status | status, state, progress, current status |
+| Status note | Status Comments (DRI), status comments, status comment, status note, comments, remarks, latest update, update(s) |
 | DRI email | email, DRI email, owner email, email ID, mail |
-| DRI phone | phone, whatsapp, mobile, phone number, contact number |
+| DRI phone | phone, whatsapp, mobile, phone number, contact number, DRI phone, owner phone |
 
 - A header that matches an existing field's label maps to that field.
 - An Admin plus can turn unmatched columns into **new fields**; the type is guessed (date, number, tags, dropdown, long text, text). For other roles, unmatched columns are ignored.
 - Serial-number columns (Sr No, S.No, ID…) are ignored automatically.
+- Dropdown values (like City and Business) are matched ignoring case and punctuation; values that match no option are left blank. City also accepts other spellings: Bengaluru/BLR → Bangalore, Bombay/BOM → Mumbai, New Delhi/NCR/Gurgaon/Gurugram/Noida → Delhi, Calcutta → Kolkata, Madras → Chennai, Hyd → Hyderabad, Pan India/All India/India → Global.
+- A blank Review date becomes today, and a blank Status becomes the first status. Dates that can't be read are left blank and counted.
 
 ### Date formats accepted
-`2026-11-18`, `18/11/2026` (Indian day/month by default; switched to month/day when the day is clearly above 12), `18-11-26`, `18 Nov 2026`, `18th Nov`, `Nov 18, 2026`, and Excel date serial numbers.
+`2026-11-18`, `18/11/2026`, `18-11-26`, `18.11.2026` (day first; read as month/day only when the second number is above 12, e.g. `11/18/2026`), `18 Nov 2026`, `18th Nov` (no year = this year), `Nov 18, 2026`, two-digit years as 20xx, and Excel date serial numbers.
 
 ### Department matching
-Exact name → a word inside the name (`HR` or `TA` → "HR / TA") → partial match (`Lender` → "Lender Side") → keywords (`NBFC`, `bank`, `partner` → Lender; `talent`, `recruit`, `hiring` → HR / TA) → sheet name → the fallback chosen in the upload screen. Rows outside the uploader's departments are skipped and counted.
+Exact name (ignoring case and punctuation) → a word inside the name → partial match of 3+ characters, longest department wins (`Lender` → "Lender Management", a "Central Team Adhoc Task" tab → "Central Team Adhoc") → keywords (`NBFC`, `bank`, `partner`, `loan` → a department containing "lender"; `talent`, `recruit`, `hiring`, `people`, `HR` → one containing "hr"; `sale`, `revenue`, `BD` → "sales"; `product`, `tech`, `engineering` → "product"). The Department column is tried first, then the sheet name (multi-tab files), then the fallback chosen in the upload screen. Rows outside the uploader's departments are skipped and counted.
 
 ### Status matching
 | Uploaded value | Becomes |
 |---|---|
-| done, completed, closed, resolved, finished | the done status |
+| a status name (ignoring case and punctuation) | that status |
+| done, complete(d), closed, resolved, finished | the done status (Finished) |
+| WIP, in progress, ongoing, started, Continuous task (Picked) | In Progress if it exists, otherwise Picked |
 | picked, assigned, acknowledged | Picked |
-| WIP, in progress, ongoing, started | In Progress |
-| blocked, on hold, stuck, delayed, at risk | Blocked |
-| open, pending, todo, new, yet to start, blank | the first status (Not Started) |
+| blocked, stuck, at risk, delayed | Blocked |
+| deprioritised / deprioritized, on hold, hold, parked, paused, later | Deprioritised |
+| blank, open, pending, todo, new, yet to start, not started, not picked, Continuous task (Not Picked) | the first status (Not picked) |
 | anything else | added as a new status (Admin plus only); otherwise the first status |
+
+Each mapping applies only if that status exists.
 
 ---
 
-## 10. Daily reminders
+<a id="10-daily-reminders"></a>
+## 10. Emails and reminders
 
 ### Flow
-1. GitHub Actions runs every hour (`task-emails.yml`) and calls `POST /api/cron/hourly`. That run reads email replies, sends the per-task emails that are due, and sends the digest once the configured hour has passed on a digest day (`daily-reminders.yml` can still call `POST /api/cron/daily` by hand). It retries 6 times, 20 seconds apart, to allow for the free service waking up.
+1. GitHub Actions runs every hour at :05 (`task-emails.yml`) and calls `POST /api/cron/hourly`. That run reads email replies, sends the per-task emails that are due, and sends the digest once the configured hour has passed on a digest day (`daily-reminders.yml` can still call `POST /api/cron/daily` by hand). It retries 6 times, 20 seconds apart, to allow for the free service waking up, and stops on a 401.
 2. The server accepts either a GitHub Actions OIDC token (signature checked against GitHub's published keys; issuer, audience `action-tracker-cron`, expiry and `repository` = `CRON_GITHUB_REPO` checked) or `CRON_SECRET` (timing-safe comparison).
-3. If `reminder_runs` already has a row for today, it stops (no duplicates).
-4. For each DRI with open items, it builds the message and finds an email: **DRI contacts first**, then an **active app user with the same name**.
+3. **Digest:** sent only if email is set up, the digest is on, today is a digest day, and the IST hour has reached the digest hour. If `reminder_runs` already has a row for today it is skipped (no duplicates).
+4. For each DRI with something to report (overdue, due today, due soon, Central team items to follow up, or later items if that option is on), it builds the message and finds an email: **DRI contacts first**, then an **active app user with the same name**. A first name alone ("Priya") matches when exactly one contact has that first name.
 5. It sends through Gmail SMTP and records the counts of sent and skipped emails and the per-DRI detail.
-6. It deletes expired login sessions.
+6. Each digest run also deletes expired login sessions.
 
-### Message format
+### Task emails
+Each open task emails its DRI(s) on the schedule in **Fields & setup → Reminders** (default: 3 hours after it is added, 3 days and 1 day before its ETA).
+- "After N hours" emails go at any hour; one missed by more than 45 hours is dropped. Bulk-uploaded items skip it unless "Email each DRI" was ticked.
+- ETA emails go out only from the digest hour (IST), and never for finished or on-hold tasks. Only the closest "before" rule fires, so a task added 2 days before its ETA gets one "Due in 2 days" email.
+- "Overdue" rules fire once the task is N days late, only within 3 days of that day.
+- Moving the ETA gives fresh ETA emails. Every email is recorded in `item_mails` and sent once. A failed send is retried next hour.
+- At most 150 task emails per hourly run.
+- Subjects: `New action item for you: <topic> [#1a2b3c4d]`, `Due today|tomorrow|in N days: <topic> [#…]`, `Overdue by N days: <topic> [#…]`. Reply-To is `SMTP_USER`.
+
+### Replies
+Each hourly run reads unread mail (last 14 days, up to 40) in the `SMTP_USER` inbox over IMAP. A reply whose subject has a task tag, sent from a DRI contact's or active user's email, becomes a status note marked "email reply". If its first line is `Status: <status>` (or `Status - <status>`), the status changes too, except back to the first status. Quoted text and signatures are removed. Handled mail is marked read.
+
+### Message format (digest)
 ```
-Subject: Action items: 1 overdue, 0 due today — 18 Nov
+Subject: Action items: 1 overdue, 0 due today — 18 Nov · 2 to follow up    ← suffix only if any
 
 Hi Priya,
 
 Your open action items as of 18 Nov:
 
 🔴 OVERDUE (1)
-• [Sales] Send Q3 deck — Not Started · was due 15 Nov (3d late)
+• [Sales] Send Q3 deck — Not picked · was due 15 Nov (3d late)
 
 🟠 DUE TODAY (n)
 🟡 DUE IN NEXT 3 DAYS (n)
-⚪ OTHER OPEN ITEMS (n)        ← only if "Include items not yet urgent" is on
+⚪ OTHER OPEN ITEMS (n)        ← later and no-date items, only if "Include items not yet urgent" is on
+⏸ ON HOLD (n)                 ← only if "Include items not yet urgent" is on
+👀 TO FOLLOW UP AS CENTRAL TEAM DRI (n)   ← overdue / due-today items, each line ends "· DRI <name>"
 
 Please update the status, or share a revised ETA for anything at risk.
+To add an update to one item, reply to that item's own email.
 
 Thanks,
 <Signed as>
 
 Open the tracker: <APP_URL>
 ```
+Empty groups are left out.
 
 ### Multiple DRIs
-`"Priya, Amit"`, `"Priya & Amit"`, `"Priya / Amit"` and `"Priya and Amit"` all count as two DRIs. Each person gets the item in their own message.
+`"Priya, Amit"`, `"Priya & Amit"`, `"Priya / Amit"`, `"Priya; Amit"`, `"Priya + Amit"` and `"Priya and Amit"` all count as two people (DRI and Central team DRI). Each person gets the item in their own message.
 
 ---
 
@@ -445,56 +528,70 @@ Open the tracker: <APP_URL>
 |---|---|
 | Passwords | bcrypt (cost 12), at least 8 characters, temporary passwords must be changed at first login |
 | Sessions | Random 256-bit bearer tokens; only their SHA-256 is stored in Postgres; 30-day sliding expiry; ended on logout, deactivation or password reset. A strict Content-Security-Policy (meta tag on Pages, header on Render) limits what the page can load or call |
-| Brute force | Login limited to 10 attempts per 15 minutes per IP; the same error message for a wrong email or a wrong password |
+| Brute force | Login limited to 10 failed attempts per 15 minutes per IP; the same error message for a wrong email or a wrong password |
 | CSRF | Not possible with bearer tokens (browsers never attach them on their own); a required `X-Requested-With` header on every non-GET request also forces a CORS preflight |
-| XSS | All user text is escaped before display; strict CSP via helmet (scripts only from the app itself and cdnjs; no inline scripts) |
+| XSS | All user text is escaped before display; strict CSP via helmet (scripts only from the app and cdnjs, styles and fonts only from the app and Google Fonts; no inline scripts). On Pages, the page may only call the Render API |
 | Authorization | Checked on every call against a freshly loaded user record; department scope applied in SQL for reads |
 | Input | Server-side cleaning of config, items, notes and contacts; length limits; date format checks; department allow-list |
-| Secrets | Cron calls use GitHub-signed OIDC tokens, so no shared secret leaves Render; `CRON_SECRET` (optional) is generated by Render; nothing secret is committed (`.env` is in `.gitignore`) |
+| Email replies | Only accepted from the address of a DRI contact or active user, and never from the app's own address. The From address is not otherwise verified, so a forged sender could add a note |
+| Secrets | Cron calls use GitHub-signed OIDC tokens, so no shared secret leaves Render; `CRON_SECRET` (optional) is generated by Render; the same Gmail App Password is used for SMTP and IMAP; nothing secret is committed (`.env` is in `.gitignore`) |
 | Database | TLS with certificate verification to Neon; parameterised queries throughout |
 | Last admin | At least one active Admin plus is always kept |
+
+To report a security problem, see `SECURITY.md`.
 
 ---
 
 ## 12. Deployment guide
 
-**Time:** about 20 minutes. **Cost:** ₹0.
+**Time:** about 25 minutes. **Cost:** ₹0.
+
+### Branches
+| Branch | Purpose |
+|---|---|
+| `development` | Default branch and integration branch. PRs and Dependabot target it. The scheduled email workflows run from here (they only call the live API). |
+| `production` | Released code |
+| `production-backend` | Live backend: Render deploys the API from this branch |
+| `production-frontend` | Live frontend: every push publishes `public/` and `shared/` to GitHub Pages |
 
 ### Step 1: Neon (database)
 1. Sign up at https://neon.com and create a project in **AWS Asia Pacific (Singapore)**.
 2. Click **Connect**, turn on **Connection pooling**, and copy the string (it ends with `?sslmode=require`).
 
 ### Step 2: GitHub (code)
-1. Create a **private** repository (scheduled workflows in public repos pause after 60 days without commits).
-2. Push the code:
+1. Create a repository. On a free GitHub account it must be **public** for GitHub Pages (scheduled workflows in public repos pause after 60 days without commits; re-enable them from the Actions tab).
+2. Push the code and create the branches:
    ```bash
    cd action-tracker
    git init && git add . && git commit -m "Action Item Tracker"
-   git branch -M main
+   git branch -M development
    git remote add origin https://github.com/<you>/action-tracker.git
-   git push -u origin main
+   git push -u origin development
+   git push origin development:production development:production-backend development:production-frontend
    ```
-   Or upload through the GitHub website; make sure the `.github` folder is included.
+   Then set `development` as the default branch (Settings → General). Make sure the `.github` folder is included.
 
-### Step 3: Render (app)
-1. Go to Render Dashboard → **New → Blueprint** and select the repo.
-2. Enter: `DATABASE_URL` (from Neon), `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` (temporary, 8+ chars). Leave `APP_URL` and the SMTP values blank for now.
-3. Click **Apply**. When it shows **Live**, open `https://<service>.onrender.com`, log in, and set your own password.
-4. Go to Environment → set `APP_URL` to the service address.
+### Step 3: Render (API)
+1. Go to Render Dashboard → **New → Blueprint** and select the repo. It deploys the `production-backend` branch.
+2. Enter: `DATABASE_URL` (from Neon), `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` (temporary, 8+ chars), `FRONTEND_ORIGIN` (e.g. `https://<you>.github.io`) and `APP_URL` (the GitHub Pages address, e.g. `https://<you>.github.io/action-tracker/`). Check that `CRON_GITHUB_REPO` is your `owner/repo`. Leave the SMTP values blank for now.
+3. Click **Apply** and wait until it shows **Live**. Note its address (`https://<service>.onrender.com`).
 
-### Step 4: GitHub Actions (daily trigger)
-Repo → Settings → Secrets and variables → Actions → add:
-- Variable `API_URL` = `https://<service>.onrender.com`
+### Step 4: GitHub settings
+1. **Pages** → Source: **GitHub Actions**.
+2. **Environments → github-pages → Deployment branches and tags:** add `production-frontend`. Without it the first deploy fails with "Branch production-frontend is not allowed to deploy to github-pages".
+3. **Secrets and variables → Actions → Variables:** add `API_URL` = `https://<service>.onrender.com`. No secret is needed: the email workflows prove who they are with a token GitHub signs for each run.
 
-Test it from Actions → **Daily DRI reminders** → **Run workflow**.
+### Step 5: GitHub Pages (frontend)
+Push to `production-frontend`, or run Actions → **Frontend to GitHub Pages** → **Run workflow** on `production-frontend`. Open the Pages address, log in, and set your own password.
 
-### Step 5: Gmail (emails)
+### Step 6: Gmail (emails)
 1. Turn on 2-Step Verification on the sending Google account.
 2. Create an App Password at https://myaccount.google.com/apppasswords.
-3. On Render, set `SMTP_USER` (the Gmail address) and `SMTP_PASS` (16 characters, no spaces).
+3. On Render, set `SMTP_USER` (the Gmail address) and `SMTP_PASS` (16 characters, no spaces). The same App Password is used to read replies over IMAP.
+4. Test from Actions → **Hourly task emails** → **Run workflow**. ("Daily DRI reminders (manual)" only sends the digest on demand.)
 
-### Step 6: First use
-1. **Fields & setup**: check the departments and statuses, and add custom fields (e.g. Priority, Meeting).
+### Step 7: First use
+1. **Fields & setup**: check the departments, statuses and email schedule, and add custom fields (e.g. Priority, Meeting).
 2. **Users & roles**: add department heads and DRIs, then share the login details privately.
 3. **Bulk upload**: click Copy template, fill it in Excel, and upload.
 4. **DRI contacts**: make sure every DRI has an email.
@@ -506,17 +603,22 @@ Test it from Actions → **Daily DRI reminders** → **Run workflow**.
 | Variable | Required | Example / notes |
 |---|---|---|
 | `DATABASE_URL` | ✅ | Neon pooled connection string |
-| `FRONTEND_ORIGIN` | ✅ (prod) | The GitHub Pages origin allowed to call the API, e.g. `https://rajaschaudhari-ig.github.io` |
-| `CRON_GITHUB_REPO` | ✅ for auto emails | `owner/repo` whose GitHub Actions may call the cron endpoints (OIDC) |
+| `FRONTEND_ORIGIN` | ✅ (prod) | The GitHub Pages origin(s) allowed to call the API, comma-separated, e.g. `https://<you>.github.io` |
+| `CRON_GITHUB_REPO` | ✅ for auto emails | `owner/repo` whose GitHub Actions may call the cron endpoints (OIDC); preset in render.yaml |
 | `CRON_SECRET` | optional | Generated by Render; only needed to call the cron endpoints from somewhere other than GitHub Actions |
 | `NODE_ENV` | ✅ | `production` (production mode) |
+| `NODE_VERSION` | Render | `22` (in render.yaml) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | first start | Only used when the database has no users |
 | `APP_URL` | recommended | The GitHub Pages address, added as a link in emails |
 | `APP_TIMEZONE` | optional | Default `Asia/Kolkata` |
 | `SMTP_USER` / `SMTP_PASS` | for email | Gmail address + App Password |
 | `SMTP_HOST` / `SMTP_PORT` | optional | Default `smtp.gmail.com` / `465` |
-| `MAIL_FROM` | optional | Default `"<Signed as> <SMTP_USER>"` |
-| `PORT` | auto | Set by Render |
+| `MAIL_FROM` | optional | Default `"<Signed as>" <SMTP_USER>` |
+| `IMAP_HOST` / `IMAP_PORT` | optional | Default `imap.gmail.com` / `993`, for reading replies |
+| `IMAP_USER` / `IMAP_PASS` | optional | Default `SMTP_USER` / `SMTP_PASS`; set only if replies go to another inbox |
+| `PORT` | auto | Set by Render; 3000 locally |
+
+**GitHub Actions settings:** variable `API_URL` (the Render address; used by the Pages build and the email workflows; a secret `APP_URL` is a fallback for the email workflows) and an optional secret `CRON_SECRET` (used instead of the OIDC token if set).
 
 ---
 
@@ -529,12 +631,14 @@ Test it from Actions → **Daily DRI reminders** → **Run workflow**.
 | Forgotten password | Users & roles → **Reset password** → share the new temporary password |
 | Remove access | **Deactivate** (keeps their history; logs them out immediately) |
 | Locked out of every Admin plus account | From a laptop: `DATABASE_URL=... node scripts/create-admin.js you@co.com "Your Name" 'NewPass123'` |
-| Resend today's reminders | Reminders → **Email all now** (or GitHub → Run workflow; skipped if already sent today) |
-| Check last automatic run | Reminders tab header shows the date, number sent and number without email |
-| Export data | All items → **Copy as CSV**, paste into Excel (includes the latest status note) |
+| Resend today's reminders | Reminders → **Email all now** (always sends), or Actions → **Daily DRI reminders (manual)** → Run workflow (skipped if the digest already went today) |
+| Change the email schedule | Fields & setup → Reminders (task emails, digest days, hour, default ETA) |
+| Check the hourly email run | GitHub → Actions → Hourly task emails → latest run (shows the JSON result for replies, task emails and digest) |
+| Check last automatic run | Reminders tab header shows the date of the last digest, number sent, and number without email or failed |
+| Export data | All items → **Copy as CSV**, paste into Excel (includes the due bucket and latest status note; copies selected rows, or all filtered rows) |
 | Back up | Run `pg_dump "$DATABASE_URL" > backup.sql` monthly (Neon's built-in restore window on the free plan is short) |
 | Clean up | Fields & setup → **Delete all done items** |
-| Deploy a change | Push to `main`; Render redeploys automatically |
+| Deploy a change | Merge into `development`, then into `production`, then push `production-backend` (Render redeploys the API) and/or `production-frontend` (Pages republishes). Release the backend first when both change |
 | View logs | Render → service → **Logs** |
 
 ---
@@ -550,9 +654,12 @@ npm run dev               # http://localhost:3000, restarts on file changes
 Other scripts:
 ```bash
 npm start                                   # production start
-npm run reminders -- --force                # send today's reminders from the command line
+npm run reminders -- --force                # send today's digest from the command line
+npm run check                               # syntax-check src/*.js, shared/core.js, public/app.js, public/theme.js and both scripts
 node scripts/create-admin.js email "Name" pass
 ```
+
+Every push and pull request runs the **Checks** workflow (`ci.yml`): npm install, `npm run check`, and a check that the default config passes validation.
 
 ### How it was tested
 - End-to-end in a real browser (Playwright + Chrome) against Postgres 16: login, forced password change, bulk upload, user creation, and each role's view.
@@ -567,10 +674,12 @@ node scripts/create-admin.js email "Name" pass
 |---|---|---|
 | Render Free sleeps after 15 min idle | First visit after idle takes ~1 minute | Render Starter (~$7/mo), no code change |
 | Neon Free: 1 GB, 100 compute-hours/month | Plenty for a team tracker | Neon paid plan if usage grows |
-| GitHub schedules can run late | Emails may arrive a few minutes after 8:45 | Acceptable, or use cron-job.org |
-| Gmail sending limits | About 500 emails/day on a personal account | Brevo, Resend or SES for larger volumes |
+| Hourly job wakes Render and Neon 24 times a day | Uses more of Neon's free compute hours | Lower the schedule in task-emails.yml if needed |
+| GitHub schedules can run late | The digest and ETA emails go on the first hourly run after the digest hour (about 9:05 IST by default), sometimes later | Acceptable, or use cron-job.org |
+| Gmail sending limits | About 500 emails/day on a personal account; the app sends at most 150 task emails per hourly run | Brevo, Resend or SES for larger volumes |
+| Email replies are read once an hour | Notes from replies appear up to an hour later; replies older than 14 days are ignored | – |
 | WhatsApp reminders are manual (link) | One click per DRI | WhatsApp Business API (paid) |
-| Updates from other users refresh every 30 s | Not instant | Server-Sent Events or WebSockets |
+| Updates from other users refresh every 30 s (not while typing, in a dialog, or on Upload / Setup / Users) | Not instant | Server-Sent Events or WebSockets |
 
 ### Ideas for later
 - "Forgot password" emails users a reset link they can use themselves
@@ -592,9 +701,12 @@ node scripts/create-admin.js email "Name" pass
 | "No users exist yet" in logs | Set `ADMIN_EMAIL` + `ADMIN_PASSWORD` (8+ chars) and redeploy, or run `create-admin.js` |
 | Reminders say "Email is not set up" | Add `SMTP_USER` and `SMTP_PASS` on Render |
 | Gmail "Invalid login" | Use an App Password (2-Step Verification must be on), not your normal password |
-| A DRI gets no email | Add their email in DRI contacts, or make sure their user name exactly matches the DRI name |
+| A DRI gets no email | Add their email in DRI contacts, or make sure their user name exactly matches the DRI name. A first name alone works if only one contact has that first name |
+| A reply was not added to the task | The sender's email isn't a DRI contact or active user, the subject lost its [#…] tag, the mail was already read, or it is older than 14 days |
+| The digest didn't go today | Today isn't a digest day, the digest is off, or it is before the digest hour (Fields & setup → Reminders) |
+| New items emailed nobody after a bulk upload | Expected: uploads skip the "new task" email unless "Email each DRI" was ticked |
 | GitHub workflow returns 401 | `CRON_GITHUB_REPO` on Render doesn't match the repo, or a `CRON_SECRET` set in GitHub doesn't match Render's |
-| GitHub workflow stopped running | Repo is public and had no commits for 60 days; make it private or push a commit |
+| GitHub workflow stopped running | Repo is public and had no commits for 60 days; re-enable the workflow from the Actions tab or push a commit |
 | Upload: "rows outside your departments" | Edit plus users can only upload to their own departments; fix the Department column or pick a fallback |
 | User sees no tasks | Check their departments in Users & roles (Edit plus with none sees nothing) |
 | "Too many login attempts" | Wait 15 minutes |

@@ -1,15 +1,17 @@
 {
   "name": "action-tracker",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Action Item Tracker: department action items, DRI reminders, roles and bulk upload.",
+  "description": "Action Item Tracker: department action items with DRIs, due dates, roles, bulk upload and scheduled DRI emails.",
+  "repository": { "type": "git", "url": "https://github.com/rajaschaudhari-IG/action-tracker.git" },
+  "homepage": "https://rajaschaudhari-ig.github.io/action-tracker/",
   "main": "src/server.js",
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "reminders": "node scripts/send-reminders.js",
-    "check": "node --check src/server.js && node --check src/db.js && node --check src/mailer.js && node --check src/validate.js && node --check shared/core.js && node --check public/app.js"
+    "check": "node --check src/server.js && node --check src/db.js && node --check src/mailer.js && node --check src/validate.js && node --check shared/core.js && node --check public/app.js && node --check public/theme.js && node --check scripts/create-admin.js && node --check scripts/send-reminders.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

@@ -1,0 +1,29 @@
+name: Bug report
+description: Something in the tracker is not working as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please don't include passwords, tokens or anyone's personal details.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Which page?
+      placeholder: Overview, All items, Board, Fields & setup…
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options: [Desktop browser, Phone, Tablet]
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots (with names blurred) or the error message shown.
