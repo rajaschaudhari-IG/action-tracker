@@ -7,7 +7,7 @@
     user: null, cfg: null, items: [], people: [], userNames: [], mailEnabled: false, today: '', lastRun: null,
     view: 'overview',
     f: { q: '', status: '', dri: '', bucket: '', dept: '' },
-    sort: { key: 'due', dir: 1 }, group: '', sel: {},
+    sort: { key: 'bucket', dir: 1 }, group: '', sel: {},
     users: null, draft: null, up: null
   };
 
@@ -42,9 +42,40 @@
     if (f.type === 'tags') return (val || []).join(', ');
     return String(val);
   }
-  function badge(b) {
-    var cls = { overdue: 'b-overdue', today: 'b-today', soon: 'b-soon', done: 'b-done' }[b] || '';
-    return '<span class="badge ' + cls + '">' + esc(C.BUCKET_LABELS[b]) + '</span>';
+  // Signature: a status dot plus the distance to the due date, used wherever a due date shows.
+  function dueTag(it) {
+    var b = bucketOf(it), txt;
+    if (b === 'done') txt = 'Done';
+    else if (b === 'nodate') txt = 'No date';
+    else {
+      var d = C.diffDays(it.v.due, S.today);
+      txt = d < 0 ? (-d) + 'd late' : d === 0 ? 'Today' : 'In ' + d + 'd';
+    }
+    return '<span class="due due-' + b + '" title="' + esc(C.BUCKET_LABELS[b]) + '"><i></i>' + txt + '</span>';
+  }
+
+  // Lucide icons (ISC licence), 24-unit paths drawn at 16px with a 1.5 stroke.
+  var ICONS = {
+    overview: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+    items: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
+    board: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+    dri: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    reminders: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+    setup: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
+    users: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>',
+    up: '<path d="m18 15-6-6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
+    chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+    send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+    logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+    mark: '<rect width="18" height="18" x="3" y="3" rx="4"/><path d="m8 12 3 3 5-6"/>'
+  };
+  function icon(name) {
+    return '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
   }
   function lastNote(it) {
     var n = (it.notes || []).filter(function (x) { return x.text; })[0];
@@ -135,7 +166,8 @@
   function renderLogin(msg) {
     $('#app').innerHTML =
       '<form class="card login" data-form="login">' +
-      '<h1>Action Item Tracker</h1><p class="muted">Log in to continue</p>' +
+      '<div class="brand">' + icon('mark') + 'Action Item Tracker</div>' +
+      '<h1>Log in</h1><p class="muted">Action items from every department meeting, with a DRI and a date</p>' +
       '<label class="f"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>' +
       '<label class="f"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>' +
       '<div class="err">' + esc(msg || '') + '</div>' +
@@ -206,13 +238,14 @@
       upload: viewUpload, setup: viewSetup, users: viewUsers })[S.view]();
 
     $('#app').innerHTML =
-      '<div class="shell"><nav class="side"><div class="brand">Action Item Tracker</div>' +
-      vs.map(function (x) {
-        return '<button class="nav' + (x[0] === S.view ? ' on' : '') + '" data-act="nav" data-v="' + x[0] + '">' + esc(x[1]) + '</button>';
-      }).join('') +
-      '<div class="grow"></div><div class="me"><b>' + esc(S.user.name) + '</b><br><span class="muted">' +
-      esc(C.ROLE_LABELS[S.user.role]) + '</span><div class="row">' +
-      '<button class="btn sm" data-act="chpw">Password</button><button class="btn sm" data-act="logout">Log out</button></div></div></nav>' +
+      '<div class="shell"><nav class="side" aria-label="Main"><div class="brand">' + icon('mark') + 'Action Item Tracker</div>' +
+      '<div class="navlist">' + vs.map(function (x) {
+        return '<button class="nav' + (x[0] === S.view ? ' on' : '') + '" data-act="nav" data-v="' + x[0] + '"' +
+          (x[0] === S.view ? ' aria-current="page"' : '') + '>' + icon(x[0]) + '<span>' + esc(x[1]) + '</span></button>';
+      }).join('') + '</div>' +
+      '<div class="me"><div class="who"><b>' + esc(S.user.name) + '</b><span>' + esc(C.ROLE_LABELS[S.user.role]) + '</span></div>' +
+      '<button class="iconbtn" data-act="chpw" title="Change password" aria-label="Change password">' + icon('key') + '</button>' +
+      '<button class="iconbtn" data-act="logout" title="Log out" aria-label="Log out">' + icon('logout') + '</button></div></nav>' +
       '<main class="main">' + body + '</main></div>';
 
     $$('[data-w]').forEach(function (el) { el.style.width = Math.max(0, Math.min(100, +el.getAttribute('data-w'))) + '%'; });
@@ -250,29 +283,37 @@
     attention.sort(function (a, b) { return (a.v.due || '').localeCompare(b.v.due || ''); });
     var topDri = Object.keys(byDri).map(function (k) { return byDri[k]; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 8);
 
-    function stat(cls, n, label, bucket) {
-      return '<button class="stat ' + cls + '" data-act="gobucket" data-b="' + bucket + '"><b>' + n + '</b><span class="muted">' + label + '</span></button>';
+    function stat(n, label, bucket) {
+      return '<button class="stat" data-act="gobucket" data-b="' + bucket + '"><span class="lbl">' +
+        (bucket && bucket !== 'open' ? '<i class="dot dot-' + bucket + '"></i>' : '') + label + '</span><b>' + n + '</b></button>';
     }
-    return '<div class="head"><h2>Overview</h2><span class="muted">' + esc(C.fmtLong(S.today)) + '</span></div>' +
-      '<div class="stats">' + stat('', counts.open, 'Open', '') + stat('overdue', counts.overdue, 'Overdue', 'overdue') +
-      stat('today', counts.today, 'Due today', 'today') + stat('soon', counts.soon, 'Due soon', 'soon') +
-      stat('done', counts.closed7, 'Closed in last 7 days', 'done') + '</div>' +
-      '<div class="two"><div class="card"><h3>Progress by department</h3>' +
+    var maxDri = topDri.length ? topDri[0].n : 1;
+    return '<div class="head"><h1>Overview</h1><span class="meta">' + esc(C.fmtLong(S.today)) + '</span></div>' +
+      '<div class="stats">' + stat(counts.open, 'Open', 'open') + stat(counts.overdue, 'Overdue', 'overdue') +
+      stat(counts.today, 'Due today', 'today') + stat(counts.soon, 'Due soon', 'soon') +
+      stat(counts.closed7, 'Closed in the last 7 days', 'done') + '</div>' +
+      '<div class="ov-grid"><section class="card chart"><div class="card-h"><h2>Progress by department</h2>' +
+      '<div class="legend"><span><i class="k-done"></i>Done</span><span><i class="k-open"></i>Open</span><span><i class="k-late"></i>Overdue</span></div></div>' +
       Object.keys(byDept).map(function (d) {
-        var x = byDept[d], pct = x.total ? Math.round(100 * x.done / x.total) : 0;
-        return '<div class="dept-row"><span>' + esc(d) + '</span><div class="bar"><i data-w="' + pct + '"></i></div>' +
-          '<span class="small muted">' + x.done + '/' + x.total + ' done' + (x.overdue ? ' · <span class="badge b-overdue">' + x.overdue + ' late</span>' : '') + '</span></div>';
-      }).join('') + '</div>' +
-      '<div class="card"><h3>Most overdue items by DRI</h3>' +
+        var x = byDept[d], t = x.total || 1;
+        var open = x.total - x.done - x.overdue;
+        return '<div class="drow"><span class="dname">' + esc(d) + '</span><div class="stack" role="img" aria-label="' +
+          esc(d + ': ' + x.done + ' done, ' + open + ' open, ' + x.overdue + ' overdue') + '">' +
+          '<i class="s-done" data-w="' + (100 * x.done / t) + '"></i><i class="s-open" data-w="' + (100 * open / t) + '"></i>' +
+          '<i class="s-late" data-w="' + (100 * x.overdue / t) + '"></i></div>' +
+          '<span class="dnum">' + x.done + '/' + x.total + '</span></div>';
+      }).join('') + '</section>' +
+      '<section class="card"><div class="card-h"><h2>Overdue by DRI</h2></div>' +
       (topDri.length ? topDri.map(function (x) {
-        return '<div class="list-row" data-act="godri" data-name="' + esc(x.name) + '"><span class="t">' + esc(x.name) + '</span><span class="badge b-overdue">' + x.n + ' overdue</span></div>';
-      }).join('') : '<p class="muted">Nobody has overdue items. 🎉</p>') + '</div></div>' +
-      '<div class="card"><h3>Needs attention (' + attention.length + ')</h3>' +
+        return '<button class="rank" data-act="godri" data-name="' + esc(x.name) + '"><span class="rname">' + esc(x.name) + '</span>' +
+          '<span class="rbar"><i data-w="' + (100 * x.n / maxDri) + '"></i></span><span class="rnum">' + x.n + '</span></button>';
+      }).join('') : '<p class="muted">No DRI has an overdue item</p>') + '</section></div>' +
+      '<section class="card"><div class="card-h"><h2>Needs attention</h2><span class="meta">' + attention.length + '</span></div>' +
       (attention.length ? attention.slice(0, 25).map(function (it) {
-        return '<div class="list-row" data-act="open" data-id="' + it.id + '">' + badge(bucketOf(it)) +
-          '<span class="t">' + esc(it.v.topic) + ' <span class="muted small">· ' + esc(it.dept) + ' · ' + esc(it.v.dri || 'No DRI') + '</span></span>' +
-          '<span class="small muted">' + esc(C.fmtShort(it.v.due)) + '</span></div>';
-      }).join('') : '<p class="muted">Nothing overdue or due today.</p>') + '</div>';
+        return '<button class="list-row" data-act="open" data-id="' + it.id + '">' + dueTag(it) +
+          '<span class="t">' + esc(it.v.topic) + '</span><span class="who">' + esc(it.v.dri || 'No DRI') + '</span>' +
+          '<span class="dep">' + esc(it.dept) + '</span></button>';
+      }).join('') : '<p class="muted">Nothing is overdue or due today</p>') + '</section>';
   }
 
   /* ================= all items ================= */
@@ -309,7 +350,7 @@
       if (x === null && y === null) return 0;
       if (x === null) return 1;
       if (y === null) return -1;
-      return (x < y ? -1 : x > y ? 1 : 0) * dir;
+      return ((x < y ? -1 : x > y ? 1 : 0) * dir) || (a.v.due || '9999').localeCompare(b.v.due || '9999');
     });
   }
   function groupKeys(it, g) {
@@ -333,10 +374,10 @@
         .map(function (f) { return [f.key, f.label]; }));
 
     function opt(val, label, cur) { return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc(label) + '</option>'; }
-    var html = '<div class="head"><h2>All items</h2><span class="muted">' + list.length + ' of ' + S.items.length + '</span><span class="sp"></span>' +
-      (canBulk ? '<button class="btn primary" data-act="new">+ Add item</button>' : '') +
-      '<button class="btn" data-act="csv">Copy as CSV</button></div>' +
-      '<div class="filters"><input type="search" id="q" placeholder="Search…" value="' + esc(S.f.q) + '" data-on-input="filter" data-k="q">' +
+    var html = '<div class="head"><h1>All items</h1><span class="muted">' + list.length + ' of ' + S.items.length + '</span><span class="sp"></span>' +
+      (canBulk ? '<button class="btn primary" data-act="new">' + icon('plus') + 'Add item</button>' : '') +
+      '<button class="btn" data-act="csv">' + icon('copy') + 'Copy as CSV</button></div>' +
+      '<div class="filters"><input type="search" id="q" placeholder="Search" value="' + esc(S.f.q) + '" data-on-input="filter" data-k="q">' +
       '<select data-on-change="filter" data-k="status">' + opt('', 'All statuses', S.f.status) +
       statusOptions().map(function (s) { return opt(s, s, S.f.status); }).join('') + '</select>' +
       '<select data-on-change="filter" data-k="dri">' + opt('', 'All DRIs', S.f.dri) +
@@ -359,12 +400,12 @@
 
     var cols = (canBulk ? 1 : 0) + 3 + fields.length;
     function th(key, label) {
-      var arrow = S.sort.key === key ? (S.sort.dir > 0 ? ' ▲' : ' ▼') : '';
-      return '<th data-act="sort" data-k="' + esc(key) + '">' + esc(label) + arrow + '</th>';
+      var arrow = S.sort.key === key ? icon(S.sort.dir > 0 ? 'up' : 'down') : '';
+      return '<th data-act="sort" data-k="' + esc(key) + '">' + '<span class="th">' + esc(label) + arrow + '</span>' + '</th>';
     }
     html += '<div class="tablewrap"><table><thead><tr>' +
       (canBulk ? '<th><input type="checkbox" data-on-change="selall"' + (list.every(function (i) { return S.sel[i.id]; }) ? ' checked' : '') + ' aria-label="Select all"></th>' : '') +
-      th('dept', 'Department') + fields.map(function (f) { return th(f.key, f.label); }).join('') + th('bucket', 'Due') +
+      th('bucket', 'Due') + th('dept', 'Department') + fields.map(function (f) { return th(f.key, f.label); }).join('') +
       '<th>Latest note</th></tr></thead><tbody>';
 
     function row(it) {
@@ -377,7 +418,7 @@
         return '<td>' + esc(fmtVal(f, val)) + '</td>';
       }).join('');
       return '<tr>' + (canBulk ? '<td>' + (C.canEditDept(u, it.dept) ? '<input type="checkbox" data-on-change="sel" data-id="' + it.id + '"' + (S.sel[it.id] ? ' checked' : '') + '>' : '') + '</td>' : '') +
-        '<td>' + esc(it.dept) + '</td>' + cells + '<td>' + badge(bucketOf(it)) + '</td><td><div class="note">' + esc(lastNote(it).slice(0, 140)) + '</div></td></tr>';
+        '<td>' + dueTag(it) + '</td><td>' + esc(it.dept) + '</td>' + cells + '<td><div class="note">' + esc(lastNote(it).slice(0, 140)) + '</div></td></tr>';
     }
 
     if (S.group) {
@@ -417,8 +458,8 @@
   /* ================= board ================= */
   function viewBoard() {
     var list = filtered();
-    var html = '<div class="head"><h2>Board</h2><span class="muted">Drag a card to change its status</span><span class="sp"></span>' +
-      (C.canEditAny(S.user) ? '<button class="btn primary" data-act="new">+ Add item</button>' : '') + '</div><div class="board">';
+    var html = '<div class="head"><h1>Board</h1><span class="muted">Drag a card to change its status</span><span class="sp"></span>' +
+      (C.canEditAny(S.user) ? '<button class="btn primary" data-act="new">' + icon('plus') + 'Add item</button>' : '') + '</div><div class="board">';
     statusOptions().forEach(function (s) {
       var col = list.filter(function (it) { return it.v.status === s; })
         .sort(function (a, b) { return (a.v.due || '9999').localeCompare(b.v.due || '9999'); });
@@ -427,7 +468,7 @@
           var drag = C.canEditDept(S.user, it.dept) || S.user.role === 'edit';
           return '<div class="kcard" data-act="open" data-id="' + it.id + '"' + (drag ? ' draggable="true"' : '') + '>' + esc(it.v.topic) +
             '<div class="meta"><span>' + esc(it.dept) + '</span><span>' + esc(it.v.dri || 'No DRI') + '</span>' +
-            (it.v.due ? badge(bucketOf(it)) + '<span>' + esc(C.fmtShort(it.v.due)) + '</span>' : '') + '</div></div>';
+            (it.v.due ? dueTag(it) + '<span>' + esc(C.fmtShort(it.v.due)) + '</span>' : '') + '</div></div>';
         }).join('') + '</div>';
     });
     return html + '</div>';
@@ -436,15 +477,15 @@
   /* ================= by DRI ================= */
   function viewDRI() {
     var list = C.buildReminders(filtered(), S.cfg, S.today);
-    var html = '<div class="head"><h2>By DRI</h2><span class="muted">' + list.length + ' people with open items</span></div>';
+    var html = '<div class="head"><h1>By DRI</h1><span class="muted">' + list.length + ' people with open items</span></div>';
     if (!list.length) return html + '<div class="card empty">No open items.</div>';
     return html + '<div class="cards">' + list.map(function (r) {
       var all = r.overdue.concat(r.today, r.soon, r.later, r.nodate);
       return '<div class="card"><div class="row"><h3>' + esc(r.name) + '</h3><span class="sp"></span>' +
-        (r.overdue.length ? '<span class="badge b-overdue">' + r.overdue.length + ' overdue</span>' : '') +
-        '<span class="badge">' + all.length + ' open</span></div>' +
+        (r.overdue.length ? '<span class="due due-overdue"><i></i>' + r.overdue.length + ' overdue</span>' : '') +
+        '<span class="meta">' + all.length + ' open</span></div>' +
         all.map(function (it) {
-          return '<div class="list-row" data-act="open" data-id="' + it.id + '">' + badge(bucketOf(it)) + '<span class="t">' + esc(it.v.topic) +
+          return '<div class="list-row" data-act="open" data-id="' + it.id + '">' + dueTag(it) + '<span class="t">' + esc(it.v.topic) +
             ' <span class="muted small">· ' + esc(it.dept) + '</span></span><span class="small muted">' + esc(C.fmtShort(it.v.due)) + '</span></div>';
         }).join('') + '</div>';
     }).join('') + '</div>';
@@ -483,7 +524,7 @@
     if (!it) return;
     if (C.canEditDept(S.user, it.dept)) return openEditor(it);
     // read-only view
-    openModal('<h2>' + esc(it.v.topic) + '</h2><p><span class="badge">' + esc(it.dept) + '</span> ' + badge(bucketOf(it)) + '</p>' +
+    openModal('<h2>' + esc(it.v.topic) + '</h2><p><span class="badge">' + esc(it.dept) + '</span> ' + dueTag(it) + '</p>' +
       '<table>' + shownFields().map(function (f) {
         return '<tr><th>' + esc(f.label) + '</th><td>' + esc(fmtVal(f, it.v[f.key])) + '</td></tr>';
       }).join('') + '</table>' + history(it) +
@@ -498,12 +539,12 @@
     var dept = it ? it.dept : (S.f.dept && depts.indexOf(S.f.dept) !== -1 ? S.f.dept : depts[0]);
     var fields = S.cfg.fields.filter(function (f) { return !f.hidden || f.key === 'topic'; });
     openModal('<form data-form="item" data-id="' + (it ? it.id : '') + '"><h2>' + (it ? 'Edit item' : 'New action item') + '</h2>' +
-      '<label class="f"><span>Department</span><select name="dept">' + depts.map(function (d) {
+      '<div class="fgrid"><label class="f"><span>Department</span><select name="dept">' + depts.map(function (d) {
         return '<option' + (d === dept ? ' selected' : '') + '>' + esc(d) + '</option>';
       }).join('') + '</select></label>' +
       fields.map(function (f) {
-        return '<label class="f"><span>' + esc(f.label) + '</span>' + fieldInput(f, v[f.key]) + '</label>';
-      }).join('') +
+        return '<label class="f' + (f.key === 'topic' ? ' full first' : f.type === 'longtext' ? ' full' : '') + '"><span>' + esc(f.label) + '</span>' + fieldInput(f, v[f.key]) + '</label>';
+      }).join('') + '</div>' +
       '<datalist id="dl_people">' + knownNames().map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
       noteBox(false) + '<div class="err"></div>' + history(it) +
       '<div class="foot">' + (it ? '<button class="btn danger" type="button" data-act="delitem" data-id="' + it.id + '">Delete</button><span class="sp"></span>' : '') +
@@ -564,29 +605,29 @@
     var list = C.buildReminders(S.items, S.cfg, S.today).filter(function (r) { return C.reminderHasContent(r, S.cfg); });
     var canSend = C.canSendReminders(S.user) && S.mailEnabled;
     var lr = S.lastRun;
-    var html = '<div class="head"><h2>Reminders</h2><span class="muted">' +
+    var html = '<div class="head"><h1>Reminders</h1><span class="muted">' +
       (lr ? 'Last automatic run: ' + esc(C.fmtLong(lr.date)) + ' · ' + lr.sent + ' sent · ' + lr.skipped + ' without email or failed' : 'No automatic run yet') +
       '</span><span class="sp"></span>' +
-      (canSend ? '<button class="btn primary" data-act="sendall">Email all now</button>' : '') + '</div>' +
+      (canSend ? '<button class="btn primary" data-act="sendall">' + icon('send') + 'Email all now</button>' : '') + '</div>' +
       (S.mailEnabled ? '' : '<div class="card section"><b>Email is not set up.</b> <span class="muted">Add SMTP_USER and SMTP_PASS on Render to send emails. You can still use the Email, WhatsApp and Copy buttons.</span></div>');
     html += list.length ? '<div class="cards">' + list.map(function (r) {
       var p = personFor(r.name), msg = C.reminderText(r, S.cfg, S.today, location.origin);
       var email = p && p.email, phone = p && p.phone ? p.phone.replace(/[^\d]/g, '') : '';
       if (phone.length === 10) phone = '91' + phone;
       return '<div class="card"><div class="row"><h3>' + esc(r.name) + '</h3><span class="sp"></span>' +
-        (r.overdue.length ? '<span class="badge b-overdue">' + r.overdue.length + ' overdue</span>' : '') +
-        (r.today.length ? '<span class="badge b-today">' + r.today.length + ' today</span>' : '') + '</div>' +
+        (r.overdue.length ? '<span class="due due-overdue"><i></i>' + r.overdue.length + ' overdue</span>' : '') +
+        (r.today.length ? '<span class="due due-today"><i></i>' + r.today.length + ' today</span>' : '') + '</div>' +
         '<div class="small muted">' + (email ? esc(email) : 'No email in contacts') + (p && p.phone ? ' · ' + esc(p.phone) : '') +
         ' · <a href="#" data-act="editcontact" data-name="' + esc(r.name) + '">edit contact</a></div>' +
         '<pre class="msg">' + esc(msg.subject + '\n\n' + msg.body) + '</pre><div class="row">' +
-        '<a class="btn sm" href="mailto:' + esc(email || '') + '?subject=' + encodeURIComponent(msg.subject) + '&body=' + encodeURIComponent(msg.body) + '">Email</a>' +
-        '<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/' + esc(phone) + '?text=' + encodeURIComponent(msg.body) + '">WhatsApp</a>' +
-        '<button class="btn sm" data-act="copymsg" data-name="' + esc(r.name) + '">Copy</button>' +
-        (canSend ? '<button class="btn sm" data-act="sendone" data-name="' + esc(r.name) + '">Send now</button>' : '') + '</div></div>';
+        '<a class="btn sm" href="mailto:' + esc(email || '') + '?subject=' + encodeURIComponent(msg.subject) + '&body=' + encodeURIComponent(msg.body) + '">' + icon('mail') + 'Email</a>' +
+        '<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/' + esc(phone) + '?text=' + encodeURIComponent(msg.body) + '">' + icon('chat') + 'WhatsApp</a>' +
+        '<button class="btn sm" data-act="copymsg" data-name="' + esc(r.name) + '">' + icon('copy') + 'Copy</button>' +
+        (canSend ? '<button class="btn sm" data-act="sendone" data-name="' + esc(r.name) + '">' + icon('send') + 'Send now</button>' : '') + '</div></div>';
     }).join('') + '</div>' : '<div class="card empty">No DRI has open items that need a reminder.</div>';
 
-    html += '<div class="head"><h2>DRI contacts</h2><span class="muted">Used for reminder emails. If a DRI has no contact, an app user with the same name is used.</span><span class="sp"></span>' +
-      '<button class="btn" data-act="editcontact" data-name="">+ Add contact</button></div>';
+    html += '<div class="head sub"><h2>DRI contacts</h2><span class="muted">Used for reminder emails. If a DRI has no contact, an app user with the same name is used.</span><span class="sp"></span>' +
+      '<button class="btn" data-act="editcontact" data-name="">' + icon('plus') + 'Add contact</button></div>';
     html += S.people.length ? '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th></th></tr></thead><tbody>' +
       S.people.map(function (p) {
         return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.email) + '</td><td>' + esc(p.phone) + '</td><td class="row">' +
@@ -860,12 +901,12 @@
     ['Sales', 'Send Q3 deck to leadership', '18/11/2026', 'Priya Sharma', '25/11/2026', 'Not Started', 'priya@example.com', '919800000000'].join('\t');
 
   function viewUpload() {
-    var html = '<div class="head"><h2>Bulk upload</h2><span class="sp"></span><button class="btn" data-act="template">Copy template</button></div>';
+    var html = '<div class="head"><h1>Bulk upload</h1><span class="sp"></span><button class="btn" data-act="template">Copy template</button></div>';
     if (!S.up) {
       return html + '<div class="two"><div class="card"><h3>Upload a file</h3><p class="muted">.xlsx, .xls, .csv or .tsv. With several sheets, each sheet name is used as the department.</p>' +
         '<input type="file" accept=".xlsx,.xls,.csv,.tsv" data-on-change="file"></div>' +
         '<div class="card"><h3>Or paste rows</h3><p class="muted">Copy rows (with the header row) from Excel or Google Sheets and paste here.</p>' +
-        '<textarea id="paste" rows="7" placeholder="Paste here…"></textarea><div class="row"><button class="btn primary" data-act="readpaste">Read pasted rows</button></div></div></div>';
+        '<textarea id="paste" rows="7" placeholder="Paste rows, header first"></textarea><div class="row"><button class="btn primary" data-act="readpaste">Read pasted rows</button></div></div></div>';
     }
     var up = S.up, b = buildUpload(), isAP = C.isAdminPlus(S.user);
     var targets = [['ignore', 'Ignore'], ['dept', 'Department']].concat(S.cfg.fields.map(function (f) { return [f.key, f.label]; }),
@@ -964,10 +1005,10 @@
     function list(kind, arr) {
       return '<div class="setlist">' + arr.map(function (x, i) {
         return '<div><input type="text" value="' + esc(x.name) + '" data-on-input="setname" data-kind="' + kind + '" data-i="' + i + '" maxlength="60">' +
-          '<button class="btn sm" data-act="setmove" data-kind="' + kind + '" data-i="' + i + '" data-d="-1" title="Move up">↑</button>' +
-          '<button class="btn sm" data-act="setmove" data-kind="' + kind + '" data-i="' + i + '" data-d="1" title="Move down">↓</button>' +
+          '<button class="btn sm" data-act="setmove" data-kind="' + kind + '" data-i="' + i + '" data-d="-1" title="Move up" aria-label="Move up">' + icon('up') + '</button>' +
+          '<button class="btn sm" data-act="setmove" data-kind="' + kind + '" data-i="' + i + '" data-d="1" title="Move down" aria-label="Move down">' + icon('down') + '</button>' +
           '<button class="btn sm danger" data-act="setdel" data-kind="' + kind + '" data-i="' + i + '">Remove</button></div>';
-      }).join('') + '</div><div class="row"><input type="text" id="add_' + kind + '" placeholder="Add…" maxlength="60"><button class="btn" data-act="setadd" data-kind="' + kind + '">Add</button></div>';
+      }).join('') + '</div><div class="row"><input type="text" id="add_' + kind + '" placeholder="New name" maxlength="60"><button class="btn" data-act="setadd" data-kind="' + kind + '">Add</button></div>';
     }
     var fieldsHtml = d.allFields.map(function (f, i) {
       if (f.key === 'status') return '<tr><td><b>' + esc(f.label) + '</b></td><td>select</td><td colspan="3" class="muted small">Options are edited under Statuses</td><td></td></tr>';
@@ -976,10 +1017,10 @@
           return '<option' + (t === f.type ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select>') + '</td>' +
         '<td>' + (f.type === 'select' ? '<input type="text" value="' + esc((f.options || []).join(', ')) + '" data-on-input="fopts" data-i="' + i + '" placeholder="Option 1, Option 2">' : '') + '</td>' +
         '<td>' + (f.key === 'topic' ? '' : '<label class="small"><input type="checkbox" data-on-change="fhide" data-i="' + i + '"' + (f.hidden ? ' checked' : '') + '> Hidden</label>') + '</td>' +
-        '<td class="row"><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="-1">↑</button><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="1">↓</button></td>' +
+        '<td class="row"><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="-1" aria-label="Move up">' + icon('up') + '</button><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="1" aria-label="Move down">' + icon('down') + '</button></td>' +
         '<td>' + (f.builtin ? '<span class="muted small">built-in</span>' : '<button class="btn sm danger" data-act="fdel" data-i="' + i + '">Delete</button>') + '</td></tr>';
     }).join('');
-    return '<div class="head"><h2>Fields & setup</h2><span class="sp"></span><button class="btn" data-act="setreset">Discard changes</button><button class="btn primary" data-act="setsave">Save changes</button></div>' +
+    return '<div class="head"><h1>Fields & setup</h1><span class="sp"></span><button class="btn" data-act="setreset">Discard changes</button><button class="btn primary" data-act="setsave">Save changes</button></div>' +
       '<div class="two"><div class="card section"><h3>Departments</h3><p class="muted small">Renaming updates every task and user. A department with tasks can\'t be removed.</p>' + list('depts', d.depts) + '</div>' +
       '<div class="card section"><h3>Statuses</h3>' + list('statuses', d.statuses) +
       '<label class="f"><span>Done status</span><select data-on-change="donestatus">' + d.statuses.map(function (s) {
@@ -1029,7 +1070,7 @@
     }).join('');
   }
   function viewUsers() {
-    var html = '<div class="head"><h2>Users & roles</h2><span class="sp"></span><button class="btn primary" data-act="adduser">+ Add user</button></div>' +
+    var html = '<div class="head"><h1>Users & roles</h1><span class="sp"></span><button class="btn primary" data-act="adduser">' + icon('plus') + 'Add user</button></div>' +
       '<p class="muted small">Admin plus and Admin see every department. Edit plus needs at least one department. Edit and View with no department picked see all departments.</p>';
     if (!S.users) return html + '<div class="card empty">Loading…</div>';
     return html + '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Departments</th><th>Last login</th><th></th></tr></thead><tbody>' +
