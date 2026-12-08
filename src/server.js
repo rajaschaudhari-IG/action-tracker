@@ -4,8 +4,6 @@ require('dotenv').config();
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
-const session = require('express-session');
-const PgStore = require('connect-pg-simple')(session);
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const bcrypt = require('bcryptjs');
@@ -20,15 +18,16 @@ const PROD = process.env.NODE_ENV === 'production';
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const TZ = mailer.TZ;
 
-let SESSION_SECRET = process.env.SESSION_SECRET;
-if (!SESSION_SECRET) {
-  if (PROD) {
-    console.error('SESSION_SECRET is required in production.');
-    process.exit(1);
-  }
-  SESSION_SECRET = crypto.randomBytes(32).toString('hex');
-  console.warn('SESSION_SECRET not set: using a random one (sessions end on restart).');
-}
+// Sites allowed to call the API from a browser, e.g. the GitHub Pages frontend
+// "https://rajaschaudhari-ig.github.io". Comma-separated. The API's own origin always works.
+const FRONTEND_ORIGINS = new Set(String(process.env.FRONTEND_ORIGIN || '')
+  .split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean));
+
+// Login sessions are random bearer tokens, not cookies, because a frontend on github.io calling an
+// API on onrender.com would need third-party cookies, which Safari and iOS block. The token
+// lives in the browser's localStorage; only its SHA-256 is stored, in the `session` table.
+const SESSION_DAYS = 30;
+const hashToken = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -106,6 +105,20 @@ app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: PROD ? '1
 const api = express.Router();
 app.use('/api', express.json({ limit: '5mb' }), api);
 
+// CORS for the GitHub Pages frontend. No cookies are involved, so credentials stay off.
+api.use((req, res, next) => {
+  const origin = (req.get('origin') || '').replace(/\/+$/, '');
+  if (origin && FRONTEND_ORIGINS.has(origin)) {
+    res.set('Access-Control-Allow-Origin', origin);
+    res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Requested-With');
+    res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE');
+    res.set('Access-Control-Max-Age', '86400');
+  }
+  res.vary('Origin');
+  if (req.method === 'OPTIONS') return res.sendStatus(origin && FRONTEND_ORIGINS.has(origin) ? 204 : 403);
+  next();
+});
+
 api.get('/healthz', (req, res) => res.json({ ok: true }));
 
 // Cron endpoints: bearer secret, no session.
@@ -134,25 +147,28 @@ api.use((req, res, next) => {
   next();
 });
 
-api.use(session({
-  store: new PgStore({ pool: db.pool, tableName: 'session', pruneSessionInterval: false }),
-  name: 'tracker.sid',
-  secret: SESSION_SECRET,
-  resave: false,
-  saveUninitialized: false,
-  rolling: true,
-  cookie: { httpOnly: true, sameSite: 'lax', secure: PROD, maxAge: 30 * 24 * 3600 * 1000 }
-}));
-
-// Reload the user on every request so role changes apply immediately.
+// Read the bearer token and reload the user on every request so role changes apply immediately.
+// Sessions slide: a token used within 30 days stays valid (the expiry moves at most once a day).
 api.use(a(async (req, res, next) => {
   req.user = null;
-  if (req.session && req.session.uid) {
-    const r = await db.pool.query('SELECT * FROM users WHERE id = $1', [req.session.uid]);
-    const u = r.rows[0];
-    if (u && u.active) req.user = u;
-    else await new Promise((done) => req.session.destroy(() => done()));
+  req.sessionID = null;
+  const m = /^Bearer\s+([A-Za-z0-9_-]{20,200})$/.exec(req.get('authorization') || '');
+  if (!m) return next();
+  const sid = hashToken(m[1]);
+  const r = await db.pool.query(
+    `SELECT u.*, s.expire < now() + interval '${SESSION_DAYS - 1} days' AS stale
+     FROM session s JOIN users u ON u.id = (s.sess->>'uid')::int
+     WHERE s.sid = $1 AND s.expire > now()`, [sid]);
+  const u = r.rows[0];
+  if (!u || !u.active) {
+    if (r.rows.length) await db.pool.query('DELETE FROM session WHERE sid = $1', [sid]);
+    return next();
   }
+  if (u.stale) {
+    await db.pool.query(`UPDATE session SET expire = now() + interval '${SESSION_DAYS} days' WHERE sid = $1`, [sid]);
+  }
+  req.user = u;
+  req.sessionID = sid;
   next();
 }));
 
@@ -184,19 +200,19 @@ api.post('/auth/login', loginLimiter, a(async (req, res) => {
   const u = r.rows[0];
   const ok = await bcrypt.compare(password, u ? u.password_hash : DUMMY_HASH);
   if (!u || !ok || !u.active) throw new HttpError(401, 'Wrong email or password');
-  await new Promise((resolve, reject) => req.session.regenerate((e) => (e ? reject(e) : resolve())));
-  req.session.uid = u.id;
+  const token = crypto.randomBytes(32).toString('base64url');
+  await db.pool.query(
+    `INSERT INTO session (sid, sess, expire) VALUES ($1, $2, now() + interval '${SESSION_DAYS} days')`,
+    [hashToken(token), JSON.stringify({ uid: String(u.id) })]
+  );
   await db.pool.query('UPDATE users SET last_login_at = now() WHERE id = $1', [u.id]);
-  res.json({ user: publicUser(u) });
+  res.json({ user: publicUser(u), token });
 }));
 
-api.post('/auth/logout', (req, res) => {
-  if (!req.session) return res.json({ ok: true });
-  req.session.destroy(() => {
-    res.clearCookie('tracker.sid');
-    res.json({ ok: true });
-  });
-});
+api.post('/auth/logout', a(async (req, res) => {
+  if (req.sessionID) await db.pool.query('DELETE FROM session WHERE sid = $1', [req.sessionID]);
+  res.json({ ok: true });
+}));
 
 api.get('/auth/me', auth, (req, res) => res.json({ user: publicUser(req.user) }));
 

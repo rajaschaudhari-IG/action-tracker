@@ -12,11 +12,11 @@ jobs:
     steps:
       - name: Call the tracker (retries while the free service wakes up)
         env:
-          APP_URL: ${{ secrets.APP_URL }}
+          APP_URL: ${{ vars.API_URL || secrets.APP_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then
-            echo "Set APP_URL and CRON_SECRET in Settings → Secrets and variables → Actions"; exit 1
+            echo "Set the variable API_URL (the Render address) and the secret CRON_SECRET in Settings → Secrets and variables → Actions"; exit 1
           fi
           for i in 1 2 3 4 5 6; do
             code=$(curl -s -o out.json -w '%{http_code}' --max-time 90 -X POST \

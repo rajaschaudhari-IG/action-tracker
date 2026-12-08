@@ -1,5 +1,7 @@
 services:
   - type: web
+    # Backend (API) only in production: the frontend is served by GitHub Pages.
+    branch: production-backend
     name: action-tracker
     runtime: node
     plan: free
@@ -15,8 +17,6 @@ services:
         value: production
       - key: APP_TIMEZONE
         value: Asia/Kolkata
-      - key: SESSION_SECRET
-        generateValue: true
       - key: CRON_SECRET
         generateValue: true
       - key: DATABASE_URL
@@ -27,7 +27,9 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
-      - key: APP_URL
+      - key: FRONTEND_ORIGIN   # e.g. https://rajaschaudhari-ig.github.io
+        sync: false
+      - key: APP_URL           # the GitHub Pages address, used in email links
         sync: false
       - key: SMTP_USER
         sync: false

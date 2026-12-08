@@ -3,19 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- GitHub Pages can't send security headers, so the policy is set here too.
+       connect-src allows the Render API; the Pages build narrows it to the exact address. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://*.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
   <title>Action Item Tracker</title>
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
-  <link rel="stylesheet" href="/app.css">
+  <!-- Relative paths so the same files work at the Render root and under /action-tracker/ on GitHub Pages. -->
+  <link rel="stylesheet" href="app.css">
 </head>
 <body>
   <div id="app"><div class="boot">Loading…</div></div>
   <div id="modal-root"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
-  <script src="/shared/core.js" defer></script>
-  <script src="/app.js" defer></script>
+  <script src="config.js" defer></script>
+  <script src="shared/core.js" defer></script>
+  <script src="app.js" defer></script>
 </body>
 </html>

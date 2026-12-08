@@ -117,15 +117,25 @@
     }
   }
 
+  // Where the API lives. config.js sets TRACKER_API to the Render address when the frontend is
+  // served from GitHub Pages; empty means the same site that served this page.
+  var API_BASE = String(window.TRACKER_API || '').replace(/\/+$/, '') + '/api';
+  var TOKEN_KEY = 'tracker.token';
+  function getToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } }
+  function setToken(t) { try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch (e) { /* private mode */ } }
+  // The address people open the tracker at, for links in messages.
+  function appUrl() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
+
   function api(method, path, body) {
-    var headers = { Accept: 'application/json' };
+    var headers = { Accept: 'application/json' }, token = getToken();
     if (method !== 'GET') { headers['Content-Type'] = 'application/json'; headers['X-Requested-With'] = 'fetch'; }
-    return fetch('/api' + path, {
-      method: method, credentials: 'same-origin', headers: headers,
+    if (token) headers.Authorization = 'Bearer ' + token;
+    return fetch(API_BASE + path, {
+      method: method, credentials: 'omit', headers: headers,
       body: body !== undefined ? JSON.stringify(body) : undefined
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) {
-        if (r.status === 401 && path !== '/auth/login') { S.user = null; closeModal(); renderLogin(); }
+        if (r.status === 401 && path !== '/auth/login') { setToken(''); S.user = null; closeModal(); renderLogin(); }
         if (!r.ok) throw new Error(data.error || ('Request failed (' + r.status + ')'));
         return data;
       });
@@ -158,6 +168,7 @@
 
   /* ================= boot / auth ================= */
   function boot() {
+    if (!getToken()) return renderLogin();
     api('GET', '/auth/me').then(function (d) {
       S.user = d.user;
       if (S.user.mustChangePassword) return renderChangePassword(true);
@@ -199,6 +210,7 @@
       var err = $('.err', form);
       err.textContent = '';
       api('POST', '/auth/login', { email: form.email.value, password: form.password.value }).then(function (d) {
+        setToken(d.token);
         S.user = d.user;
         if (S.user.mustChangePassword) return renderChangePassword(true);
         return refresh();
@@ -840,7 +852,7 @@
       '<p class="muted small">Each task also gets its own emails to its DRI: about 3 hours after it is added, 3 days before its ETA, and 1 day before its ETA (checked every hour; ETA emails go out from 9 AM).</p>' +
       (S.mailEnabled ? '' : '<div class="card section"><b>Email is not set up.</b> <span class="muted">Add SMTP_USER and SMTP_PASS on Render to send emails. You can still use the Email, WhatsApp and Copy buttons.</span></div>');
     html += list.length ? '<div class="cards">' + list.map(function (r) {
-      var p = C.matchPerson(r.name, S.people), msg = C.reminderText(r, S.cfg, S.today, location.origin);
+      var p = C.matchPerson(r.name, S.people), msg = C.reminderText(r, S.cfg, S.today, appUrl());
       var email = p && p.email, phone = p && p.phone ? p.phone.replace(/[^\d]/g, '') : '';
       if (phone.length === 10) phone = '91' + phone;
       return '<div class="card"><div class="row"><h3>' + esc(r.name) + '</h3><span class="sp"></span>' +
@@ -1153,7 +1165,7 @@
   }
 
   var TEMPLATE = ['Department', 'Review date', 'City', 'Business', 'Topic', 'DRI', 'Central team DRI', 'ETA (Closure date)', 'Status', 'Status Comments (DRI)', 'Notes'].join('\t') + '\n' +
-    ['Sales', '05-11-2026', 'Chennai', 'DIY', 'Need a focus list of hospitals', 'Lazar Fernando', 'Rajas', '16-11-2026', 'WIP', 'List shared with CLs', ''].join('\t');
+    ['Sales', '05-11-2026', 'Pune', 'DIY', 'Share the weekly visit plan', 'Priya Sharma', 'Rahul Mehta', '16-11-2026', 'WIP', 'Draft shared with the team', ''].join('\t');
 
   function viewUpload() {
     var html = '<div class="head"><h1>Bulk upload</h1><span class="sp"></span><button class="btn" data-act="template">Copy template</button></div>';
@@ -1359,7 +1371,7 @@
   }
   function userById(id) { return (S.users || []).filter(function (u) { return u.id === +id; })[0]; }
   function showLogin(email, pw, title) {
-    var text = 'Action Item Tracker\n' + location.origin + '\nEmail: ' + email + '\nTemporary password: ' + pw + '\nYou will be asked to set your own password at first login.';
+    var text = 'Action Item Tracker\n' + appUrl() + '\nEmail: ' + email + '\nTemporary password: ' + pw + '\nYou will be asked to set your own password at first login.';
     openModal('<h2>' + esc(title) + '</h2><p>Share these details privately. The password will not be shown again.</p><pre class="msg">' + esc(text) + '</pre>' +
       '<div class="foot"><button class="btn" data-act="copylogin">Copy</button><button class="btn primary" data-act="close">Done</button></div>');
     S._login = text;
@@ -1386,7 +1398,7 @@
   var ACT = {
     overlay: function (el, e) { if (e.target === el) closeModal(); },
     close: closeModal,
-    logout: function () { api('POST', '/auth/logout').catch(function () {}).then(function () { S.user = null; S.users = null; S.draft = null; renderLogin(); }); },
+    logout: function () { api('POST', '/auth/logout').catch(function () {}).then(function () { setToken(''); S.user = null; S.users = null; S.draft = null; renderLogin(); }); },
     chpw: function () { renderChangePassword(false); },
     nav: function (el) { S.view = el.getAttribute('data-v'); S.sel = {}; render(); window.scrollTo(0, 0); },
     gobucket: function (el) { S.f = narrow({ bucket: el.getAttribute('data-b') || 'open' }); S.view = 'items'; render(); },
@@ -1433,7 +1445,7 @@
     sendone: function (el) { sendReminders([el.getAttribute('data-name')]); },
     copymsg: function (el) {
       var r = C.buildReminders(S.items, S.cfg, S.today).filter(function (x) { return x.name === el.getAttribute('data-name'); })[0];
-      if (r) { var m = C.reminderText(r, S.cfg, S.today, location.origin); copyText(m.subject + '\n\n' + m.body); }
+      if (r) { var m = C.reminderText(r, S.cfg, S.today, appUrl()); copyText(m.subject + '\n\n' + m.body); }
     },
     editcontact: function (el, e) { e.preventDefault(); openContact(el.getAttribute('data-name')); },
     delcontact: function (el) {

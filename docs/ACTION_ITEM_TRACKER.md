@@ -135,16 +135,16 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 
 ```
 ┌──────────────────────────┐
-│  Browser (SPA)           │  index.html + app.js + app.css + shared/core.js
+│  GitHub Pages (SPA)      │  index.html + app.js + app.css + shared/core.js + config.js
 │  login · views · upload  │  SheetJS (cdnjs) parses Excel in the browser
 └────────────┬─────────────┘
-             │ HTTPS · httpOnly session cookie · X-Requested-With header
+             │ HTTPS · CORS · Authorization: Bearer <token> · X-Requested-With header
              ▼
 ┌──────────────────────────┐
-│  Render Free Web Service │  Node 22 + Express (one service, same origin)
-│  • static frontend       │
+│  Render Free Web Service │  Node 22 + Express (API; also serves the frontend for local use)
+│  • CORS for Pages origin │
 │  • /api/* JSON API       │  helmet CSP · rate-limited login · bcrypt
-│  • role + dept checks    │  express-session → stored in Postgres
+│  • role + dept checks    │  login tokens: SHA-256 stored in Postgres
 │  • reminder mailer       │  nodemailer → Gmail SMTP
 └────────────┬─────────────┘
              │ TLS (pooled connection)
@@ -164,7 +164,7 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 
 | Decision | Why |
 |---|---|
-| **One service for both frontend and API** | Same origin means no CORS, simple and secure cookies, and one deploy |
+| **Frontend on GitHub Pages, API on Render** | Pages serves the static files free and never sleeps; Render runs the API. They are on different sites, so login uses a bearer token in localStorage (third-party cookies are blocked by Safari) and the API allows CORS only from `FRONTEND_ORIGIN` |
 | **Custom fields stored as JSONB (`items.v`)** | Adding a field is a settings change, not a database migration |
 | **`shared/core.js` used by browser and server** | Permissions, due buckets and reminder text can never disagree between the two |
 | **Sessions in Postgres, not memory** | Survive restarts and the free tier going to sleep |
@@ -177,7 +177,7 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 | Layer | Technology |
 |---|---|
 | Frontend | HTML, CSS (light and dark mode), vanilla JS, SheetJS 0.18.5, Inter font |
-| Backend | Node 22, Express 4, express-session, connect-pg-simple, helmet, express-rate-limit, bcryptjs, nodemailer, pg |
+| Backend | Node 22, Express 4, helmet, express-rate-limit, bcryptjs, nodemailer, pg |
 | Database | PostgreSQL 16 (Neon) |
 | Scheduler | GitHub Actions `schedule` |
 | Email | Gmail SMTP with an App Password |
@@ -253,7 +253,7 @@ Key–value store. The key `config` holds the field list, departments, statuses 
 One row per day (`run_date` PK) with counts of sent and skipped emails and the detail for each DRI. Prevents duplicate daily sends.
 
 ### `session`
-Login sessions (the connect-pg-simple format). Expired rows are cleared by the daily job.
+Login sessions: one row per bearer token (`sid` is the SHA-256 of the token, `sess` holds `{uid}`). Expired rows are cleared by the daily job.
 
 ---
 
@@ -304,7 +304,7 @@ Stored in `settings.config`:
 
 Base path: `/api`. Every request and response is JSON.
 **Every non-GET request needs** the header `X-Requested-With: fetch` (CSRF protection).
-Authentication uses the session cookie `tracker.sid` (httpOnly, SameSite=Lax, Secure in production, 30-day rolling expiry).
+Authentication uses a bearer token: `POST /auth/login` returns `{user, token}` and the browser sends `Authorization: Bearer <token>` on every call. Only the token's SHA-256 is stored (in the `session` table). Tokens last 30 days and slide forward with use.
 
 ### Auth
 | Method | Path | Who | Body | Returns |
@@ -436,13 +436,13 @@ Open the tracker: <APP_URL>
 | Area | Measure |
 |---|---|
 | Passwords | bcrypt (cost 12), at least 8 characters, temporary passwords must be changed at first login |
-| Sessions | Stored in Postgres; httpOnly, SameSite=Lax, Secure cookie; a new session ID is issued at login; ended on logout, deactivation or password reset |
+| Sessions | Random 256-bit bearer tokens; only their SHA-256 is stored in Postgres; 30-day sliding expiry; ended on logout, deactivation or password reset. A strict Content-Security-Policy (meta tag on Pages, header on Render) limits what the page can load or call |
 | Brute force | Login limited to 10 attempts per 15 minutes per IP; the same error message for a wrong email or a wrong password |
-| CSRF | SameSite cookie plus a required `X-Requested-With` header on every non-GET request |
+| CSRF | Not possible with bearer tokens (browsers never attach them on their own); a required `X-Requested-With` header on every non-GET request also forces a CORS preflight |
 | XSS | All user text is escaped before display; strict CSP via helmet (scripts only from the app itself and cdnjs; no inline scripts) |
 | Authorization | Checked on every call against a freshly loaded user record; department scope applied in SQL for reads |
 | Input | Server-side cleaning of config, items, notes and contacts; length limits; date format checks; department allow-list |
-| Secrets | `SESSION_SECRET` and `CRON_SECRET` generated by Render; never committed to code (`.env` is in `.gitignore`) |
+| Secrets | `CRON_SECRET` generated by Render; never committed to code (`.env` is in `.gitignore`) |
 | Database | TLS with certificate verification to Neon; parameterised queries throughout |
 | Last admin | At least one active Admin plus is always kept |
 
@@ -499,11 +499,11 @@ Test it from Actions → **Daily DRI reminders** → **Run workflow**.
 | Variable | Required | Example / notes |
 |---|---|---|
 | `DATABASE_URL` | ✅ | Neon pooled connection string |
-| `SESSION_SECRET` | ✅ (prod) | Generated by Render |
+| `FRONTEND_ORIGIN` | ✅ (prod) | The GitHub Pages origin allowed to call the API, e.g. `https://rajaschaudhari-ig.github.io` |
 | `CRON_SECRET` | ✅ for auto reminders | Generated by Render; copy it to GitHub |
-| `NODE_ENV` | ✅ | `production` (turns on Secure cookies) |
+| `NODE_ENV` | ✅ | `production` (production mode) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | first start | Only used when the database has no users |
-| `APP_URL` | recommended | Added as a link in reminder emails |
+| `APP_URL` | recommended | The GitHub Pages address, added as a link in emails |
 | `APP_TIMEZONE` | optional | Default `Asia/Kolkata` |
 | `SMTP_USER` / `SMTP_PASS` | for email | Gmail address + App Password |
 | `SMTP_HOST` / `SMTP_PORT` | optional | Default `smtp.gmail.com` / `465` |

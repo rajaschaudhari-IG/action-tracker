@@ -1,0 +1,55 @@
+name: Frontend to GitHub Pages
+
+# Publishes the production frontend (public/ plus shared/core.js) to GitHub Pages.
+# The backend runs on Render (render.yaml, branch production-backend).
+# Needs: Settings → Pages → Source: GitHub Actions, and the repository variable API_URL
+# (Settings → Secrets and variables → Actions → Variables), e.g. https://action-tracker.onrender.com
+on:
+  push:
+    branches: [production-frontend]
+    paths: ['public/**', 'shared/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the static site
+        env:
+          API_URL: ${{ vars.API_URL }}
+        run: |
+          API_URL="${API_URL%/}"
+          case "$API_URL" in
+            https://*) ;;
+            *) echo "Set the repository variable API_URL to the Render address (https://...)"; exit 1 ;;
+          esac
+          origin=$(printf '%s' "$API_URL" | sed -E 's#^(https://[^/]+).*#\1#')
+          mkdir -p _site/shared
+          cp -r public/. _site/
+          cp shared/core.js _site/shared/
+          printf "window.TRACKER_API = '%s';\n" "$API_URL" > _site/config.js
+          # Allow the page to call only this API.
+          sed -i "s#https://\*\.onrender\.com#$origin#" _site/index.html
+          touch _site/.nojekyll
+          ls -la _site _site/shared
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

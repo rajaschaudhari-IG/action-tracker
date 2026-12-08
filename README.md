@@ -3,7 +3,8 @@
 Collects action items from each department's meeting, organises them (overview, table, board, by DRI) and emails every DRI a daily reminder about overdue and upcoming work.
 
 **Stack:** Node.js 22 + Express · PostgreSQL (Neon) · vanilla JS single-page app
-**Cost:** ₹0. Render Free (app) + Neon Free (database) + GitHub Actions (daily and hourly triggers) + Gmail SMTP (email).
+**Hosting (production):** frontend on **GitHub Pages**, backend API on **Render**.
+**Cost:** ₹0. GitHub Pages (frontend) + Render Free (API) + Neon Free (database) + GitHub Actions (deploy, daily and hourly triggers) + Gmail SMTP (email).
 
 Full documentation: [docs/ACTION_ITEM_TRACKER.md](docs/ACTION_ITEM_TRACKER.md)
 
@@ -11,34 +12,50 @@ Full documentation: [docs/ACTION_ITEM_TRACKER.md](docs/ACTION_ITEM_TRACKER.md)
 
 | Branch | Purpose |
 |---|---|
-| `production` | Live code. Render deploys from this branch. |
-| `development` | Integration branch. Test here before merging into `production`. |
+| `production` | Released code (default branch; the scheduled email workflows run from here). |
+| `production-frontend` | **Live frontend.** Every push deploys `public/` + `shared/` to GitHub Pages. |
+| `production-backend` | **Live backend.** Render deploys the API from this branch. |
+| `development` | Integration branch. Test here before releasing. |
 | `development-frontend` | Frontend work (`public/`, `shared/`). Merge into `development`. |
 | `development-backend` | Backend work (`src/`, `scripts/`, `shared/`). Merge into `development`. |
-| `production-frontend` | Frontend hotfixes for production. Merge into `production`, then back into `development`. |
-| `production-backend` | Backend hotfixes for production. Merge into `production`, then back into `development`. |
 
-Normal flow: `development-frontend` / `development-backend` → `development` → `production`.
+Normal flow: `development-frontend` / `development-backend` → `development` → `production`, then `production` → `production-frontend` and `production-backend` to release. Release the backend first when both change, since the new frontend may need the new API.
 
 ## Project layout
 
 ```
 src/          backend: Express API, database, validation, reminder mailer
 shared/       logic used by both browser and server (roles, due buckets, reminder text)
-public/       frontend: index.html, app.js, app.css
+public/       frontend: index.html, app.js, app.css, config.js (API address)
 scripts/      create-admin.js (lockout recovery), send-reminders.js
-.github/      daily-reminders.yml (daily digest), task-emails.yml (hourly per-task emails)
-render.yaml   Render Blueprint (free web service)
+.github/      pages.yml (frontend → GitHub Pages), daily-reminders.yml (daily digest),
+              task-emails.yml (hourly per-task emails)
+render.yaml   Render Blueprint (free web service, API from production-backend)
 ```
 
-## Deploy (about 20 minutes, free)
+## Deploy (about 25 minutes, free)
+
+The frontend (GitHub Pages) and the API (Render) are on different sites. Logins use a bearer token kept in the browser, not a cookie, so this works in Safari and on iPhones too. The API only answers browsers from the address in `FRONTEND_ORIGIN`.
 
 1. **Neon:** create a free project in AWS Asia Pacific (Singapore). Click Connect, turn on connection pooling and copy the connection string.
-2. **Render:** New → Blueprint → pick this repo. In the service settings, set the branch to `production`. Fill in `DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_NAME` and `ADMIN_PASSWORD` (temporary, 8+ chars). Click Apply. When it's Live, open the URL, log in and set your own password, then set `APP_URL` to the service address.
-3. **GitHub Actions:** repo → Settings → Secrets and variables → Actions → add `APP_URL` and `CRON_SECRET` (copy it from Render → Environment). Test it from Actions → Daily DRI reminders → Run workflow. The hourly "Hourly task emails" workflow uses the same two secrets.
-4. **Gmail:** turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords, and set `SMTP_USER` and `SMTP_PASS` on Render.
+2. **Render (backend):** New → Blueprint → pick this repo (it deploys the `production-backend` branch). Fill in:
+   - `DATABASE_URL`
+   - `ADMIN_EMAIL`, `ADMIN_NAME` and `ADMIN_PASSWORD` (temporary, 8+ characters)
+   - `FRONTEND_ORIGIN` = `https://rajaschaudhari-ig.github.io`
+   - `APP_URL` = `https://rajaschaudhari-ig.github.io/action-tracker/` (the link in emails)
 
-Keep the repository **private**: scheduled workflows in public repositories pause after 60 days without commits.
+   Click Apply and wait until it is Live. Its address looks like `https://action-tracker-xxxx.onrender.com`.
+3. **GitHub settings:** in this repo's Settings:
+   - **Pages** → Source: **GitHub Actions**.
+   - **Secrets and variables → Actions → Variables:** add `API_URL` = the Render address.
+   - **Secrets and variables → Actions → Secrets:** add `CRON_SECRET` (copy it from Render → Environment).
+4. **Publish the frontend:** push to `production-frontend`, or run Actions → "Frontend to GitHub Pages" → Run workflow. Then open `https://rajaschaudhari-ig.github.io/action-tracker/`, log in and set your own password.
+5. **Gmail:** turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords, and set `SMTP_USER` and `SMTP_PASS` on Render. Test from Actions → Daily DRI reminders → Run workflow.
+
+**GitHub Pages and private repositories:** on a free GitHub account, Pages only works for **public** repositories. A private repository needs GitHub Pro or a Team plan.
+- If you make this repository public:
+  - Nothing secret is in the code; secrets live in Render and in GitHub's secret settings.
+  - Scheduled workflows pause after 60 days without commits, and GitHub emails you first. Re-enable them from the Actions tab, or push any commit.
 
 ## Local development
 
