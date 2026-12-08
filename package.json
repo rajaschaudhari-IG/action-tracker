@@ -1,0 +1,25 @@
+{
+  "name": "action-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Action Item Tracker: department action items, DRI reminders, roles and bulk upload.",
+  "main": "src/server.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "reminders": "node scripts/send-reminders.js",
+    "check": "node --check src/server.js && node --check src/db.js && node --check src/mailer.js && node --check src/validate.js && node --check shared/core.js && node --check public/app.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "connect-pg-simple": "^10.0.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "express-session": "^1.18.1",
+    "helmet": "^8.0.0",
+    "nodemailer": "^6.9.16",
+    "pg": "^8.13.1"
+  }
+}

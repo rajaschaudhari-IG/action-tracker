@@ -1,0 +1,29 @@
+name: Daily DRI reminders
+
+on:
+  schedule:
+    - cron: '15 3 * * 1-6'   # 08:45 IST, Monday to Saturday
+  workflow_dispatch:
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the tracker (retries while the free service wakes up)
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "Set APP_URL and CRON_SECRET in Settings → Secrets and variables → Actions"; exit 1
+          fi
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o out.json -w '%{http_code}' --max-time 90 -X POST \
+              -H "Authorization: Bearer $CRON_SECRET" "${APP_URL%/}/api/cron/daily" || echo 000)
+            echo "Attempt $i: HTTP $code"; cat out.json 2>/dev/null; echo
+            if [ "$code" = "200" ]; then exit 0; fi
+            if [ "$code" = "401" ]; then echo "CRON_SECRET does not match the app"; exit 1; fi
+            sleep 20
+          done
+          exit 1

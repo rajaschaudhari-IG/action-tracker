@@ -1,0 +1,586 @@
+'use strict';
+require('dotenv').config();
+
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+const session = require('express-session');
+const PgStore = require('connect-pg-simple')(session);
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const bcrypt = require('bcryptjs');
+
+const Core = require('../shared/core');
+const db = require('./db');
+const mailer = require('./mailer');
+const V = require('./validate');
+const { HttpError } = V;
+
+const PROD = process.env.NODE_ENV === 'production';
+const PORT = parseInt(process.env.PORT || '3000', 10);
+const TZ = mailer.TZ;
+
+let SESSION_SECRET = process.env.SESSION_SECRET;
+if (!SESSION_SECRET) {
+  if (PROD) {
+    console.error('SESSION_SECRET is required in production.');
+    process.exit(1);
+  }
+  SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+  console.warn('SESSION_SECRET not set: using a random one (sessions end on restart).');
+}
+
+const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: true,
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", 'https://cdnjs.cloudflare.com'],
+      styleSrc: ["'self'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+      imgSrc: ["'self'", 'data:'],
+      connectSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+      upgradeInsecureRequests: PROD ? [] : null
+    }
+  },
+  crossOriginEmbedderPolicy: false
+}));
+
+/* ---------- helpers ---------- */
+const a = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const deny = (msg = 'You are not allowed to do that') => new HttpError(403, msg);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function publicUser(u) {
+  return {
+    id: u.id, email: u.email, name: u.name, role: u.role,
+    departments: u.departments || [], active: u.active,
+    mustChangePassword: u.must_change_password,
+    createdAt: u.created_at, lastLoginAt: u.last_login_at
+  };
+}
+function rowToItem(r) {
+  return {
+    id: r.id, dept: r.dept, v: r.v || {}, notes: r.notes || [],
+    doneAt: r.done_at, createdAt: r.created_at, updatedAt: r.updated_at
+  };
+}
+function noteEntry(user, status, text) {
+  return { at: new Date().toISOString(), by: user.id, byName: user.name, status: status || null, text: text || '' };
+}
+function addNote(notes, entry) {
+  return [entry].concat(Array.isArray(notes) ? notes : []).slice(0, 50);
+}
+function cleanIds(ids) {
+  if (!Array.isArray(ids) || !ids.length) throw new HttpError(400, 'Select at least one item');
+  if (ids.length > 5000) throw new HttpError(400, 'Too many items at once');
+  const out = ids.map(String).filter((id) => UUID_RE.test(id));
+  if (!out.length) throw new HttpError(400, 'No valid item ids');
+  return out;
+}
+function tempPassword() {
+  return crypto.randomBytes(9).toString('base64').replace(/[+/=]/g, '').slice(0, 10) + '7a';
+}
+async function killSessions(userId, exceptSid) {
+  await db.pool.query(
+    `DELETE FROM session WHERE (sess->>'uid') = $1 AND ($2::text IS NULL OR sid <> $2)`,
+    [String(userId), exceptSid || null]
+  );
+}
+function dupKey(dept, v) {
+  return `${dept}|${String(v.topic || '').trim().toLowerCase()}|${Core.personKey(v.dri || '')}`;
+}
+
+/* ---------- static frontend ---------- */
+app.get('/healthz', (req, res) => res.json({ ok: true }));
+app.use('/shared', express.static(path.join(__dirname, '..', 'shared'), { maxAge: PROD ? '1h' : 0 }));
+app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: PROD ? '1h' : 0, index: 'index.html' }));
+
+/* ---------- API ---------- */
+const api = express.Router();
+app.use('/api', express.json({ limit: '5mb' }), api);
+
+api.get('/healthz', (req, res) => res.json({ ok: true }));
+
+// Cron endpoint: bearer secret, no session.
+api.post('/cron/daily', a(async (req, res) => {
+  const secret = process.env.CRON_SECRET || '';
+  const got = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  const h = (s) => crypto.createHash('sha256').update(s).digest();
+  if (!secret || !crypto.timingSafeEqual(h(secret), h(got))) throw new HttpError(401, 'Bad cron secret');
+  const result = await mailer.runDaily({ force: req.query.force === '1' });
+  res.json(result);
+}));
+
+// CSRF: every non-GET request must carry X-Requested-With: fetch.
+api.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('x-requested-with') !== 'fetch') {
+    return next(deny('Missing request header'));
+  }
+  next();
+});
+
+api.use(session({
+  store: new PgStore({ pool: db.pool, tableName: 'session', pruneSessionInterval: false }),
+  name: 'tracker.sid',
+  secret: SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  rolling: true,
+  cookie: { httpOnly: true, sameSite: 'lax', secure: PROD, maxAge: 30 * 24 * 3600 * 1000 }
+}));
+
+// Reload the user on every request so role changes apply immediately.
+api.use(a(async (req, res, next) => {
+  req.user = null;
+  if (req.session && req.session.uid) {
+    const r = await db.pool.query('SELECT * FROM users WHERE id = $1', [req.session.uid]);
+    const u = r.rows[0];
+    if (u && u.active) req.user = u;
+    else await new Promise((done) => req.session.destroy(() => done()));
+  }
+  next();
+}));
+
+const PASSWORD_FREE = new Set(['/auth/me', '/auth/password', '/auth/logout']);
+function auth(req, res, next) {
+  if (!req.user) return next(new HttpError(401, 'Please log in'));
+  if (req.user.must_change_password && !PASSWORD_FREE.has(req.path)) {
+    return next(deny('Change your password first'));
+  }
+  next();
+}
+const need = (check, msg) => (req, res, next) => (check(req.user) ? next() : next(deny(msg)));
+
+/* ---------- auth ---------- */
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  handler: (req, res) => res.status(429).json({ error: 'Too many login attempts. Try again in 15 minutes.' })
+});
+const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 12);
+
+api.post('/auth/login', loginLimiter, a(async (req, res) => {
+  const email = V.str(req.body.email, 200).toLowerCase();
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  const r = await db.pool.query('SELECT * FROM users WHERE email = $1', [email]);
+  const u = r.rows[0];
+  const ok = await bcrypt.compare(password, u ? u.password_hash : DUMMY_HASH);
+  if (!u || !ok || !u.active) throw new HttpError(401, 'Wrong email or password');
+  await new Promise((resolve, reject) => req.session.regenerate((e) => (e ? reject(e) : resolve())));
+  req.session.uid = u.id;
+  await db.pool.query('UPDATE users SET last_login_at = now() WHERE id = $1', [u.id]);
+  res.json({ user: publicUser(u) });
+}));
+
+api.post('/auth/logout', (req, res) => {
+  if (!req.session) return res.json({ ok: true });
+  req.session.destroy(() => {
+    res.clearCookie('tracker.sid');
+    res.json({ ok: true });
+  });
+});
+
+api.get('/auth/me', auth, (req, res) => res.json({ user: publicUser(req.user) }));
+
+api.post('/auth/password', auth, a(async (req, res) => {
+  const ok = await bcrypt.compare(String(req.body.current || ''), req.user.password_hash);
+  if (!ok) throw new HttpError(400, 'Current password is wrong');
+  const next = V.cleanPassword(req.body.next);
+  if (next === req.body.current) throw new HttpError(400, 'Choose a new password');
+  const hash = await bcrypt.hash(next, 12);
+  await db.pool.query('UPDATE users SET password_hash = $2, must_change_password = FALSE WHERE id = $1',
+    [req.user.id, hash]);
+  await killSessions(req.user.id, req.sessionID);
+  res.json({ ok: true });
+}));
+
+/* ---------- data ---------- */
+api.get('/data', auth, a(async (req, res) => {
+  const u = req.user;
+  const cfg = await db.getConfig();
+  const depts = Core.visibleDepts(u);
+  const r = depts === null
+    ? await db.pool.query('SELECT * FROM items ORDER BY created_at DESC')
+    : await db.pool.query('SELECT * FROM items WHERE dept = ANY($1) ORDER BY created_at DESC', [depts]);
+  const people = Core.canManageReminders(u)
+    ? (await db.pool.query('SELECT key, name, email, phone FROM people ORDER BY name')).rows
+    : [];
+  const userNames = (await db.pool.query('SELECT name FROM users WHERE active ORDER BY name')).rows.map((x) => x.name);
+  res.json({
+    user: publicUser(u),
+    config: cfg,
+    items: r.rows.map(rowToItem),
+    people,
+    userNames,
+    mailEnabled: mailer.mailEnabled(),
+    today: Core.todayISO(TZ),
+    lastReminderRun: Core.canManageReminders(u) ? await mailer.lastRun() : null
+  });
+}));
+
+/* ---------- items ---------- */
+async function loadItem(id) {
+  if (!UUID_RE.test(id)) throw new HttpError(404, 'Item not found');
+  const r = await db.pool.query('SELECT * FROM items WHERE id = $1', [id]);
+  if (!r.rows.length) throw new HttpError(404, 'Item not found');
+  return r.rows[0];
+}
+
+api.post('/items', auth, a(async (req, res) => {
+  const cfg = await db.getConfig();
+  const { dept, v } = V.cleanItem(req.body, cfg);
+  if (!Core.canEditDept(req.user, dept)) throw deny();
+  const note = V.cleanNote(req.body.note);
+  const notes = note ? [noteEntry(req.user, v.status, note)] : [];
+  const r = await db.pool.query(
+    `INSERT INTO items (dept, v, notes, done_at, created_by, updated_by)
+     VALUES ($1, $2, $3, $4, $5, $5) RETURNING *`,
+    [dept, v, JSON.stringify(notes), v.status === cfg.doneStatus ? new Date() : null, req.user.id]
+  );
+  res.json({ item: rowToItem(r.rows[0]) });
+}));
+
+api.put('/items/:id', auth, a(async (req, res) => {
+  const cfg = await db.getConfig();
+  const old = await loadItem(req.params.id);
+  const { dept, v } = V.cleanItem(req.body, cfg);
+  if (!Core.canEditDept(req.user, old.dept) || !Core.canEditDept(req.user, dept)) throw deny();
+  const note = V.cleanNote(req.body.note);
+  let notes = old.notes;
+  const statusChanged = (old.v.status || '') !== v.status;
+  if (statusChanged || note) notes = addNote(notes, noteEntry(req.user, statusChanged ? v.status : null, note));
+  const wasDone = old.v.status === cfg.doneStatus;
+  const isDone = v.status === cfg.doneStatus;
+  const doneAt = isDone ? (wasDone ? old.done_at : new Date()) : null;
+  const r = await db.pool.query(
+    `UPDATE items SET dept = $2, v = $3, notes = $4, done_at = $5, updated_at = now(), updated_by = $6
+     WHERE id = $1 RETURNING *`,
+    [old.id, dept, v, JSON.stringify(notes), doneAt, req.user.id]
+  );
+  res.json({ item: rowToItem(r.rows[0]) });
+}));
+
+api.patch('/items/:id/status', auth, a(async (req, res) => {
+  const cfg = await db.getConfig();
+  const old = await loadItem(req.params.id);
+  const u = req.user;
+  if (!Core.canSeeDept(u, old.dept)) throw new HttpError(404, 'Item not found');
+  if (!Core.canUpdateStatusAtAll(u)) throw deny('View users cannot change status');
+  const status = V.str(req.body.status, 60);
+  const opts = cfg.fields.find((f) => f.key === 'status').options;
+  if (!opts.includes(status)) throw new HttpError(400, `"${status}" is not a status`);
+  if (!Core.canSetStatus(u, old.dept, status)) {
+    if (u.role === 'edit') throw new HttpError(400, 'You can only mark items Picked or Completed');
+    throw deny();
+  }
+  const note = V.cleanNote(req.body.note);
+  if (u.role === 'edit' && status === cfg.doneStatus && !note) {
+    throw new HttpError(400, 'Add a note when marking an item Completed');
+  }
+  const v = { ...old.v, status };
+  const notes = addNote(old.notes, noteEntry(u, status, note));
+  const wasDone = old.v.status === cfg.doneStatus;
+  const doneAt = status === cfg.doneStatus ? (wasDone ? old.done_at : new Date()) : null;
+  const r = await db.pool.query(
+    `UPDATE items SET v = $2, notes = $3, done_at = $4, updated_at = now(), updated_by = $5
+     WHERE id = $1 RETURNING *`,
+    [old.id, v, JSON.stringify(notes), doneAt, u.id]
+  );
+  res.json({ item: rowToItem(r.rows[0]) });
+}));
+
+api.delete('/items/:id', auth, a(async (req, res) => {
+  const old = await loadItem(req.params.id);
+  if (!Core.canEditDept(req.user, old.dept)) throw deny();
+  await db.pool.query('DELETE FROM items WHERE id = $1', [old.id]);
+  res.json({ ok: true });
+}));
+
+api.post('/items/bulk', auth, need(Core.canEditAny), a(async (req, res) => {
+  const list = req.body.items;
+  if (!Array.isArray(list)) throw new HttpError(400, 'items must be a list');
+  if (list.length > 3000) throw new HttpError(400, 'At most 3000 items per upload');
+  const cfg = await db.getConfig();
+  const existing = await db.pool.query(`SELECT dept, v->>'topic' AS topic, v->>'dri' AS dri FROM items`);
+  const seen = new Set(existing.rows.map((r) => dupKey(r.dept, r)));
+  const rows = [];
+  const rejected = [];
+  let duplicates = 0;
+  list.forEach((raw, i) => {
+    try {
+      const it = V.cleanItem(raw, cfg);
+      if (!Core.canEditDept(req.user, it.dept)) throw deny(`Not allowed for department "${it.dept}"`);
+      const k = dupKey(it.dept, it.v);
+      if (seen.has(k)) { duplicates++; return; }
+      seen.add(k);
+      rows.push({ dept: it.dept, v: it.v, done: it.v.status === cfg.doneStatus });
+    } catch (e) {
+      rejected.push({ row: i + 1, error: e.message });
+    }
+  });
+  if (rows.length) {
+    await db.pool.query(
+      `INSERT INTO items (dept, v, done_at, created_by, updated_by)
+       SELECT x.dept, x.v, CASE WHEN x.done THEN now() END, $2, $2
+       FROM jsonb_to_recordset($1::jsonb) AS x(dept text, v jsonb, done boolean)`,
+      [JSON.stringify(rows), req.user.id]
+    );
+  }
+  res.json({ inserted: rows.length, duplicates, rejected });
+}));
+
+function editableFilter(user) {
+  return Core.isAdmin(user) ? { sql: '', args: [] } : { sql: ' AND dept = ANY($2)', args: [user.departments] };
+}
+
+api.post('/items/bulk-delete', auth, need(Core.canEditAny), a(async (req, res) => {
+  const ids = cleanIds(req.body.ids);
+  const f = editableFilter(req.user);
+  const r = await db.pool.query(`DELETE FROM items WHERE id = ANY($1::uuid[])${f.sql}`, [ids, ...f.args]);
+  res.json({ deleted: r.rowCount });
+}));
+
+api.post('/items/bulk-update', auth, need(Core.canEditAny), a(async (req, res) => {
+  const ids = cleanIds(req.body.ids);
+  const cfg = await db.getConfig();
+  const u = req.user;
+  const status = req.body.status != null ? V.str(req.body.status, 60) : null;
+  const dept = req.body.dept != null ? V.str(req.body.dept, 60) : null;
+  if (status !== null && !cfg.fields.find((f) => f.key === 'status').options.includes(status)) {
+    throw new HttpError(400, `"${status}" is not a status`);
+  }
+  if (dept !== null && (!cfg.departments.includes(dept) || !Core.canEditDept(u, dept))) {
+    throw deny(`Not allowed for department "${dept}"`);
+  }
+  if (status === null && dept === null) throw new HttpError(400, 'Nothing to change');
+  const updated = await db.tx(async (c) => {
+    const f = editableFilter(u);
+    const r = await c.query(`SELECT * FROM items WHERE id = ANY($1::uuid[])${f.sql} FOR UPDATE`, [ids, ...f.args]);
+    for (const old of r.rows) {
+      const v = { ...old.v };
+      let notes = old.notes;
+      let doneAt = old.done_at;
+      if (status !== null && v.status !== status) {
+        v.status = status;
+        notes = addNote(notes, noteEntry(u, status, ''));
+        doneAt = status === cfg.doneStatus ? new Date() : null;
+      }
+      await c.query(
+        `UPDATE items SET v = $2, notes = $3, done_at = $4, dept = $5, updated_at = now(), updated_by = $6
+         WHERE id = $1`,
+        [old.id, v, JSON.stringify(notes), doneAt, dept || old.dept, u.id]
+      );
+    }
+    return r.rows.length;
+  });
+  res.json({ updated });
+}));
+
+api.post('/items/delete-done', auth, need(Core.isAdminPlus), a(async (req, res) => {
+  const cfg = await db.getConfig();
+  const r = await db.pool.query(`DELETE FROM items WHERE v->>'status' = $1`, [cfg.doneStatus]);
+  res.json({ deleted: r.rowCount });
+}));
+
+api.post('/items/delete-all', auth, need(Core.isAdminPlus), a(async (req, res) => {
+  if (req.body.confirm !== 'DELETE') throw new HttpError(400, 'Type DELETE to confirm');
+  const r = await db.pool.query('DELETE FROM items');
+  res.json({ deleted: r.rowCount });
+}));
+
+/* ---------- config ---------- */
+api.put('/config', auth, need(Core.canConfigure), a(async (req, res) => {
+  const next = V.cleanConfig(req.body.config);
+  const renames = req.body.renames && typeof req.body.renames === 'object' ? req.body.renames : {};
+  const statusRenames = req.body.statusRenames && typeof req.body.statusRenames === 'object'
+    ? req.body.statusRenames : {};
+  const saved = await db.tx(async (c) => {
+    const old = await db.getConfig(c);
+    const renamedFrom = new Set();
+    for (const [from, to] of Object.entries(renames)) {
+      if (!old.departments.includes(from) || !next.departments.includes(to) || from === to) continue;
+      renamedFrom.add(from);
+      await c.query('UPDATE items SET dept = $2 WHERE dept = $1', [from, to]);
+      await c.query('UPDATE users SET departments = array_replace(departments, $1, $2)', [from, to]);
+    }
+    const removed = old.departments.filter((d) => !next.departments.includes(d) && !renamedFrom.has(d));
+    if (removed.length) {
+      const n = await c.query('SELECT dept, COUNT(*)::int AS n FROM items WHERE dept = ANY($1) GROUP BY dept', [removed]);
+      if (n.rows.length) {
+        throw new HttpError(400, `"${n.rows[0].dept}" still has ${n.rows[0].n} task(s). Move or delete them first.`);
+      }
+      for (const d of removed) await c.query('UPDATE users SET departments = array_remove(departments, $1)', [d]);
+    }
+    // de-duplicate user department lists after renames
+    await c.query(`UPDATE users SET departments = ARRAY(SELECT DISTINCT unnest(departments))`);
+
+    const opts = next.fields.find((f) => f.key === 'status').options;
+    for (const [from, to] of Object.entries(statusRenames)) {
+      if (from === to || !opts.includes(to)) continue;
+      await c.query(`UPDATE items SET v = jsonb_set(v, '{status}', to_jsonb($2::text)) WHERE v->>'status' = $1`, [from, to]);
+    }
+    // Items whose status was removed go back to the first status.
+    await c.query(
+      `UPDATE items SET v = jsonb_set(v, '{status}', to_jsonb($1::text))
+       WHERE NOT (coalesce(v->>'status', '') = ANY($2))`,
+      [opts[0], opts]
+    );
+    await c.query(
+      `UPDATE items SET done_at = CASE WHEN v->>'status' = $1 THEN coalesce(done_at, now()) ELSE NULL END`,
+      [next.doneStatus]
+    );
+    await db.saveConfig(c, next);
+    return next;
+  });
+  res.json({ config: saved });
+}));
+
+/* ---------- DRI contacts ---------- */
+api.put('/people', auth, need(Core.canManageReminders), a(async (req, res) => {
+  const p = V.cleanPerson(req.body);
+  await db.pool.query(
+    `INSERT INTO people (key, name, email, phone) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone`,
+    [p.key, p.name, p.email, p.phone]
+  );
+  res.json({ person: p });
+}));
+
+api.post('/people/bulk', auth, need(Core.canManageReminders), a(async (req, res) => {
+  const list = Array.isArray(req.body.people) ? req.body.people.slice(0, 3000) : [];
+  const clean = [];
+  const errors = [];
+  for (const raw of list) {
+    try { clean.push(V.cleanPerson(raw)); } catch (e) { errors.push(e.message); }
+  }
+  if (clean.length) {
+    await db.pool.query(
+      `INSERT INTO people (key, name, email, phone)
+       SELECT DISTINCT ON (x.key) x.key, x.name, x.email, x.phone
+       FROM jsonb_to_recordset($1::jsonb) AS x(key text, name text, email text, phone text)
+       ON CONFLICT (key) DO UPDATE SET
+         email = CASE WHEN people.email = '' THEN EXCLUDED.email ELSE people.email END,
+         phone = CASE WHEN people.phone = '' THEN EXCLUDED.phone ELSE people.phone END`,
+      [JSON.stringify(clean)]
+    );
+  }
+  res.json({ saved: clean.length, errors });
+}));
+
+api.delete('/people/:key', auth, need(Core.canManageReminders), a(async (req, res) => {
+  await db.pool.query('DELETE FROM people WHERE key = $1', [V.str(req.params.key, 200)]);
+  res.json({ ok: true });
+}));
+
+/* ---------- users ---------- */
+async function cleanRoleDepts(role, departments) {
+  if (!Core.ROLES.includes(role)) throw new HttpError(400, 'Invalid role');
+  const cfg = await db.getConfig();
+  let depts = Array.isArray(departments) ? [...new Set(departments.map(String))] : [];
+  depts = depts.filter((d) => cfg.departments.includes(d));
+  if (role === 'admin_plus' || role === 'admin') depts = [];
+  if (role === 'edit_plus' && !depts.length) throw new HttpError(400, 'Edit plus needs at least one department');
+  return depts;
+}
+
+api.get('/users', auth, need(Core.canManageUsers), a(async (req, res) => {
+  const r = await db.pool.query('SELECT * FROM users ORDER BY active DESC, name');
+  res.json({ users: r.rows.map(publicUser) });
+}));
+
+api.post('/users', auth, need(Core.canManageUsers), a(async (req, res) => {
+  const name = V.str(req.body.name, 200);
+  if (!name) throw new HttpError(400, 'Name is required');
+  const email = V.cleanEmail(req.body.email);
+  const role = V.str(req.body.role, 20);
+  const depts = await cleanRoleDepts(role, req.body.departments);
+  const pw = req.body.password ? V.cleanPassword(req.body.password) : tempPassword();
+  const hash = await bcrypt.hash(pw, 12);
+  try {
+    const r = await db.pool.query(
+      `INSERT INTO users (email, name, password_hash, role, departments, must_change_password)
+       VALUES ($1, $2, $3, $4, $5, TRUE) RETURNING id`,
+      [email, name, hash, role, depts]
+    );
+    res.json({ id: r.rows[0].id, tempPassword: pw });
+  } catch (e) {
+    if (e.code === '23505') throw new HttpError(400, 'A user with that email already exists');
+    throw e;
+  }
+}));
+
+api.put('/users/:id', auth, need(Core.canManageUsers), a(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const r = await db.pool.query('SELECT * FROM users WHERE id = $1', [id]);
+  const target = r.rows[0];
+  if (!target) throw new HttpError(404, 'User not found');
+  const name = req.body.name != null ? V.str(req.body.name, 200) : target.name;
+  if (!name) throw new HttpError(400, 'Name is required');
+  const role = req.body.role != null ? V.str(req.body.role, 20) : target.role;
+  const depts = await cleanRoleDepts(role, req.body.departments != null ? req.body.departments : target.departments);
+  const active = req.body.active != null ? !!req.body.active : target.active;
+  if (target.role === 'admin_plus' && target.active && (role !== 'admin_plus' || !active)) {
+    const n = await db.pool.query(
+      `SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin_plus' AND active AND id <> $1`, [id]);
+    if (!n.rows[0].n) throw new HttpError(400, 'Keep at least one active Admin plus');
+  }
+  await db.pool.query('UPDATE users SET name = $2, role = $3, departments = $4, active = $5 WHERE id = $1',
+    [id, name, role, depts, active]);
+  if (!active) await killSessions(id);
+  const out = await db.pool.query('SELECT * FROM users WHERE id = $1', [id]);
+  res.json({ user: publicUser(out.rows[0]) });
+}));
+
+api.post('/users/:id/reset-password', auth, need(Core.canManageUsers), a(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const pw = tempPassword();
+  const hash = await bcrypt.hash(pw, 12);
+  const r = await db.pool.query(
+    'UPDATE users SET password_hash = $2, must_change_password = TRUE WHERE id = $1', [id, hash]);
+  if (!r.rowCount) throw new HttpError(404, 'User not found');
+  await killSessions(id);
+  res.json({ tempPassword: pw });
+}));
+
+/* ---------- reminders ---------- */
+api.post('/reminders/send', auth, need(Core.canSendReminders), a(async (req, res) => {
+  const names = Array.isArray(req.body.names) ? req.body.names.map((n) => V.str(n, 200)).filter(Boolean) : null;
+  res.json(await mailer.sendReminders({ names }));
+}));
+
+api.use((req, res) => res.status(404).json({ error: 'Not found' }));
+
+/* ---------- SPA fallback + errors ---------- */
+app.get('*', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (err instanceof HttpError || (err.status && err.status < 500)) {
+    return res.status(err.status).json({ error: err.message });
+  }
+  if (err.type === 'entity.too.large') return res.status(400).json({ error: 'Request is too large' });
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' });
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
+
+if (require.main === module) {
+  db.init()
+    .then(() => app.listen(PORT, () => console.log(`Action Item Tracker running on http://localhost:${PORT}`)))
+    .catch((e) => {
+      console.error('Startup failed:', e.message);
+      process.exit(1);
+    });
+}
+
+module.exports = app;

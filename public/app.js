@@ -1,0 +1,1318 @@
+/* Action Item Tracker: single-page app. No build step. */
+(function () {
+  'use strict';
+  var C = window.Core;
+
+  var S = {
+    user: null, cfg: null, items: [], people: [], userNames: [], mailEnabled: false, today: '', lastRun: null,
+    view: 'overview',
+    f: { q: '', status: '', dri: '', bucket: '', dept: '' },
+    sort: { key: 'due', dir: 1 }, group: '', sel: {},
+    users: null, draft: null, up: null
+  };
+
+  /* ================= helpers ================= */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+  function norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+  function uniq(arr) { var s = {}; return arr.filter(function (x) { if (s[x]) return false; s[x] = 1; return true; }); }
+  function fieldOf(key) { return S.cfg.fields.filter(function (f) { return f.key === key; })[0]; }
+  function statusOptions() { return fieldOf('status').options; }
+  function shownFields() { return S.cfg.fields.filter(function (f) { return !f.hidden; }); }
+  function editableDepts() { return S.cfg.departments.filter(function (d) { return C.canEditDept(S.user, d); }); }
+  function visibleDeptList() {
+    var v = C.visibleDepts(S.user);
+    return v === null ? S.cfg.departments : S.cfg.departments.filter(function (d) { return v.indexOf(d) !== -1; });
+  }
+  function bucketOf(it) { return C.dueBucket(it, S.cfg, S.today); }
+  function itemById(id) { return S.items.filter(function (i) { return i.id === id; })[0]; }
+  function fmtTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    return d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+  function fmtVal(f, val) {
+    if (val == null || val === '') return '';
+    if (f.type === 'date') return C.fmtLong(val);
+    if (f.type === 'tags') return (val || []).join(', ');
+    return String(val);
+  }
+  function badge(b) {
+    var cls = { overdue: 'b-overdue', today: 'b-today', soon: 'b-soon', done: 'b-done' }[b] || '';
+    return '<span class="badge ' + cls + '">' + esc(C.BUCKET_LABELS[b]) + '</span>';
+  }
+  function lastNote(it) {
+    var n = (it.notes || []).filter(function (x) { return x.text; })[0];
+    return n ? n.text : '';
+  }
+  function knownNames() {
+    var names = S.people.map(function (p) { return p.name; }).concat(S.userNames || []);
+    S.items.forEach(function (it) { names = names.concat(C.splitDRIs(it.v.dri)); });
+    var seen = {};
+    return names.filter(function (n) { var k = C.personKey(n); if (!k || seen[k]) return false; seen[k] = 1; return true; }).sort();
+  }
+  function personFor(name) {
+    var k = C.personKey(name);
+    return S.people.filter(function (p) { return p.key === k; })[0] || null;
+  }
+
+  var toastTimer;
+  function toast(msg) {
+    var t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('on'); }, 3500);
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { toast('Copied'); }, fallback);
+    }
+    fallback();
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast('Copied'); } catch (e) { toast('Copy failed'); }
+      ta.remove();
+    }
+  }
+
+  function api(method, path, body) {
+    var headers = { Accept: 'application/json' };
+    if (method !== 'GET') { headers['Content-Type'] = 'application/json'; headers['X-Requested-With'] = 'fetch'; }
+    return fetch('/api' + path, {
+      method: method, credentials: 'same-origin', headers: headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (r.status === 401 && path !== '/auth/login') { S.user = null; closeModal(); renderLogin(); }
+        if (!r.ok) throw new Error(data.error || ('Request failed (' + r.status + ')'));
+        return data;
+      });
+    }, function () {
+      throw new Error("Can't reach the server. If it was asleep it is waking up; try again in about a minute.");
+    });
+  }
+  function fail(e) { toast(e.message || String(e)); }
+
+  /* ================= modal ================= */
+  function openModal(html, wide) {
+    $('#modal-root').innerHTML = '<div class="overlay" data-act="overlay"><div class="modal' + (wide ? ' wide' : '') +
+      '" role="dialog" aria-modal="true">' + html + '</div></div>';
+    var first = $('#modal-root input, #modal-root select, #modal-root textarea');
+    if (first) first.focus();
+  }
+  function closeModal() { $('#modal-root').innerHTML = ''; }
+  function modalOpen() { return !!$('#modal-root .overlay'); }
+
+  /* ================= data ================= */
+  function loadData() {
+    return api('GET', '/data').then(function (d) {
+      S.user = d.user; S.cfg = d.config; S.items = d.items; S.people = d.people; S.userNames = d.userNames || [];
+      S.mailEnabled = d.mailEnabled; S.today = d.today; S.lastRun = d.lastReminderRun;
+      var ids = {}; S.items.forEach(function (i) { ids[i.id] = 1; });
+      Object.keys(S.sel).forEach(function (id) { if (!ids[id]) delete S.sel[id]; });
+    });
+  }
+  function refresh() { return loadData().then(render).catch(fail); }
+
+  /* ================= boot / auth ================= */
+  function boot() {
+    api('GET', '/auth/me').then(function (d) {
+      S.user = d.user;
+      if (S.user.mustChangePassword) return renderChangePassword(true);
+      return refresh();
+    }).catch(function (e) {
+      if (!S.user) renderLogin(e.message.indexOf("Can't reach") === 0 ? e.message : '');
+    });
+  }
+
+  function renderLogin(msg) {
+    $('#app').innerHTML =
+      '<form class="card login" data-form="login">' +
+      '<h1>Action Item Tracker</h1><p class="muted">Log in to continue</p>' +
+      '<label class="f"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>' +
+      '<label class="f"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>' +
+      '<div class="err">' + esc(msg || '') + '</div>' +
+      '<button class="btn primary" type="submit">Log in</button>' +
+      '<p class="muted small">Forgot your password? Ask an Admin plus to reset it.</p></form>';
+    var e = $('input[name=email]'); if (e) e.focus();
+  }
+
+  function renderChangePassword(forced) {
+    var html = '<form class="card login" data-form="password">' +
+      '<h1>' + (forced ? 'Set your password' : 'Change password') + '</h1>' +
+      (forced ? '<p class="muted">You are using a temporary password. Choose your own to continue.</p>' : '') +
+      '<label class="f"><span>Current password</span><input type="password" name="current" autocomplete="current-password" required></label>' +
+      '<label class="f"><span>New password (8+ characters)</span><input type="password" name="next" minlength="8" autocomplete="new-password" required></label>' +
+      '<label class="f"><span>Repeat new password</span><input type="password" name="again" minlength="8" autocomplete="new-password" required></label>' +
+      '<div class="err"></div><div class="row"><button class="btn primary" type="submit">Save password</button>' +
+      (forced ? '<button class="btn" type="button" data-act="logout">Log out</button>' : '<button class="btn" type="button" data-act="close">Cancel</button>') +
+      '</div></form>';
+    if (forced) $('#app').innerHTML = html;
+    else openModal(html.replace('card login', ''));
+  }
+
+  var FORMS = {
+    login: function (form) {
+      var err = $('.err', form);
+      err.textContent = '';
+      api('POST', '/auth/login', { email: form.email.value, password: form.password.value }).then(function (d) {
+        S.user = d.user;
+        if (S.user.mustChangePassword) return renderChangePassword(true);
+        return refresh();
+      }).catch(function (e) { err.textContent = e.message; });
+    },
+    password: function (form) {
+      var err = $('.err', form);
+      if (form.next.value !== form.again.value) { err.textContent = 'The new passwords do not match'; return; }
+      api('POST', '/auth/password', { current: form.current.value, next: form.next.value }).then(function () {
+        toast('Password saved');
+        closeModal();
+        S.user.mustChangePassword = false;
+        return refresh();
+      }).catch(function (e) { err.textContent = e.message; });
+    },
+    item: saveItemForm,
+    status: saveStatusForm,
+    adduser: saveNewUser,
+    contact: saveContactForm
+  };
+
+  /* ================= shell ================= */
+  function views() {
+    var u = S.user, v = [['overview', 'Overview'], ['items', 'All items'], ['board', 'Board'], ['dri', 'By DRI']];
+    if (C.canManageReminders(u)) v.push(['reminders', 'Reminders']);
+    if (C.canEditAny(u)) v.push(['upload', 'Bulk upload']);
+    if (C.canConfigure(u)) v.push(['setup', 'Fields & setup']);
+    if (C.canManageUsers(u)) v.push(['users', 'Users & roles']);
+    return v;
+  }
+
+  function render() {
+    if (!S.user) return renderLogin();
+    if (S.user.mustChangePassword) return renderChangePassword(true);
+    var vs = views();
+    if (!vs.some(function (x) { return x[0] === S.view; })) S.view = 'overview';
+    var active = document.activeElement, focusId = active && active.id, caret = null;
+    try { caret = active && active.selectionStart; } catch (e) { caret = null; }
+
+    var body = ({ overview: viewOverview, items: viewItems, board: viewBoard, dri: viewDRI, reminders: viewReminders,
+      upload: viewUpload, setup: viewSetup, users: viewUsers })[S.view]();
+
+    $('#app').innerHTML =
+      '<div class="shell"><nav class="side"><div class="brand">Action Item Tracker</div>' +
+      vs.map(function (x) {
+        return '<button class="nav' + (x[0] === S.view ? ' on' : '') + '" data-act="nav" data-v="' + x[0] + '">' + esc(x[1]) + '</button>';
+      }).join('') +
+      '<div class="grow"></div><div class="me"><b>' + esc(S.user.name) + '</b><br><span class="muted">' +
+      esc(C.ROLE_LABELS[S.user.role]) + '</span><div class="row">' +
+      '<button class="btn sm" data-act="chpw">Password</button><button class="btn sm" data-act="logout">Log out</button></div></div></nav>' +
+      '<main class="main">' + body + '</main></div>';
+
+    $$('[data-w]').forEach(function (el) { el.style.width = Math.max(0, Math.min(100, +el.getAttribute('data-w'))) + '%'; });
+    if (focusId) {
+      var el = document.getElementById(focusId);
+      if (el) { el.focus(); if (caret != null && el.setSelectionRange) try { el.setSelectionRange(caret, caret); } catch (e) { /* ignore */ } }
+    }
+    if (S.view === 'users' && !S.users) loadUsers();
+  }
+
+  /* ================= overview ================= */
+  function viewOverview() {
+    var counts = { overdue: 0, today: 0, soon: 0, open: 0, closed7: 0 };
+    var weekAgo = C.addDays(S.today, -7);
+    var byDept = {}, byDri = {}, attention = [];
+    visibleDeptList().forEach(function (d) { byDept[d] = { total: 0, done: 0, overdue: 0 }; });
+    S.items.forEach(function (it) {
+      var b = bucketOf(it);
+      var d = byDept[it.dept] || (byDept[it.dept] = { total: 0, done: 0, overdue: 0 });
+      d.total++;
+      if (b === 'done') {
+        d.done++;
+        if (it.doneAt && it.doneAt.slice(0, 10) >= weekAgo) counts.closed7++;
+        return;
+      }
+      counts.open++;
+      if (b === 'overdue') {
+        counts.overdue++; d.overdue++;
+        C.splitDRIs(it.v.dri).forEach(function (n) { var k = C.personKey(n); (byDri[k] = byDri[k] || { name: n, n: 0 }).n++; });
+      }
+      if (b === 'today') counts.today++;
+      if (b === 'soon') counts.soon++;
+      if (b === 'overdue' || b === 'today') attention.push(it);
+    });
+    attention.sort(function (a, b) { return (a.v.due || '').localeCompare(b.v.due || ''); });
+    var topDri = Object.keys(byDri).map(function (k) { return byDri[k]; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 8);
+
+    function stat(cls, n, label, bucket) {
+      return '<button class="stat ' + cls + '" data-act="gobucket" data-b="' + bucket + '"><b>' + n + '</b><span class="muted">' + label + '</span></button>';
+    }
+    return '<div class="head"><h2>Overview</h2><span class="muted">' + esc(C.fmtLong(S.today)) + '</span></div>' +
+      '<div class="stats">' + stat('', counts.open, 'Open', '') + stat('overdue', counts.overdue, 'Overdue', 'overdue') +
+      stat('today', counts.today, 'Due today', 'today') + stat('soon', counts.soon, 'Due soon', 'soon') +
+      stat('done', counts.closed7, 'Closed in last 7 days', 'done') + '</div>' +
+      '<div class="two"><div class="card"><h3>Progress by department</h3>' +
+      Object.keys(byDept).map(function (d) {
+        var x = byDept[d], pct = x.total ? Math.round(100 * x.done / x.total) : 0;
+        return '<div class="dept-row"><span>' + esc(d) + '</span><div class="bar"><i data-w="' + pct + '"></i></div>' +
+          '<span class="small muted">' + x.done + '/' + x.total + ' done' + (x.overdue ? ' · <span class="badge b-overdue">' + x.overdue + ' late</span>' : '') + '</span></div>';
+      }).join('') + '</div>' +
+      '<div class="card"><h3>Most overdue items by DRI</h3>' +
+      (topDri.length ? topDri.map(function (x) {
+        return '<div class="list-row" data-act="godri" data-name="' + esc(x.name) + '"><span class="t">' + esc(x.name) + '</span><span class="badge b-overdue">' + x.n + ' overdue</span></div>';
+      }).join('') : '<p class="muted">Nobody has overdue items. 🎉</p>') + '</div></div>' +
+      '<div class="card"><h3>Needs attention (' + attention.length + ')</h3>' +
+      (attention.length ? attention.slice(0, 25).map(function (it) {
+        return '<div class="list-row" data-act="open" data-id="' + it.id + '">' + badge(bucketOf(it)) +
+          '<span class="t">' + esc(it.v.topic) + ' <span class="muted small">· ' + esc(it.dept) + ' · ' + esc(it.v.dri || 'No DRI') + '</span></span>' +
+          '<span class="small muted">' + esc(C.fmtShort(it.v.due)) + '</span></div>';
+      }).join('') : '<p class="muted">Nothing overdue or due today.</p>') + '</div>';
+  }
+
+  /* ================= all items ================= */
+  function filtered() {
+    var f = S.f, q = f.q.trim().toLowerCase();
+    return S.items.filter(function (it) {
+      if (f.dept && it.dept !== f.dept) return false;
+      if (f.status && it.v.status !== f.status) return false;
+      if (f.bucket) {
+        var b = bucketOf(it);
+        if (f.bucket === 'open' ? b === 'done' : b !== f.bucket) return false;
+      }
+      if (f.dri && !C.splitDRIs(it.v.dri).some(function (n) { return C.personKey(n) === f.dri; })) return false;
+      if (q) {
+        var hay = (it.dept + ' ' + S.cfg.fields.map(function (fl) { return fmtVal(fl, it.v[fl.key]); }).join(' ') + ' ' + lastNote(it)).toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+  }
+  function sortVal(it, key) {
+    if (key === 'dept') return it.dept.toLowerCase();
+    if (key === 'bucket') return C.BUCKETS.indexOf(bucketOf(it));
+    if (key === 'status') return statusOptions().indexOf(it.v.status);
+    var v = it.v[key];
+    if (Array.isArray(v)) v = v.join(', ');
+    if (v == null || v === '') return null;
+    return typeof v === 'number' ? v : String(v).toLowerCase();
+  }
+  function sorted(list) {
+    var k = S.sort.key, dir = S.sort.dir;
+    return list.slice().sort(function (a, b) {
+      var x = sortVal(a, k), y = sortVal(b, k);
+      if (x === null && y === null) return 0;
+      if (x === null) return 1;
+      if (y === null) return -1;
+      return (x < y ? -1 : x > y ? 1 : 0) * dir;
+    });
+  }
+  function groupKeys(it, g) {
+    if (g === 'dept') return [it.dept];
+    if (g === 'bucket') return [C.BUCKET_LABELS[bucketOf(it)]];
+    var f = fieldOf(g); if (!f) return [''];
+    var v = it.v[g];
+    if (f.type === 'person') { var n = C.splitDRIs(v); return n.length ? n : ['(none)']; }
+    if (f.type === 'tags') return v && v.length ? v : ['(none)'];
+    if (f.type === 'date') return [v ? C.fmtLong(v) : '(no date)'];
+    return [v || '(none)'];
+  }
+
+  function viewItems() {
+    var u = S.user, list = sorted(filtered()), canBulk = C.canEditAny(u);
+    var fields = shownFields();
+    var selIds = Object.keys(S.sel);
+    var driOpts = knownNames();
+    var groupable = [['', 'No grouping'], ['dept', 'Department'], ['bucket', 'Due bucket']].concat(
+      S.cfg.fields.filter(function (f) { return ['select', 'person', 'tags', 'date'].indexOf(f.type) !== -1; })
+        .map(function (f) { return [f.key, f.label]; }));
+
+    function opt(val, label, cur) { return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+    var html = '<div class="head"><h2>All items</h2><span class="muted">' + list.length + ' of ' + S.items.length + '</span><span class="sp"></span>' +
+      (canBulk ? '<button class="btn primary" data-act="new">+ Add item</button>' : '') +
+      '<button class="btn" data-act="csv">Copy as CSV</button></div>' +
+      '<div class="filters"><input type="search" id="q" placeholder="Search…" value="' + esc(S.f.q) + '" data-on-input="filter" data-k="q">' +
+      '<select data-on-change="filter" data-k="status">' + opt('', 'All statuses', S.f.status) +
+      statusOptions().map(function (s) { return opt(s, s, S.f.status); }).join('') + '</select>' +
+      '<select data-on-change="filter" data-k="dri">' + opt('', 'All DRIs', S.f.dri) +
+      driOpts.map(function (n) { return opt(C.personKey(n), n, S.f.dri); }).join('') + '</select>' +
+      '<select data-on-change="filter" data-k="bucket">' + opt('', 'Any due date', S.f.bucket) + opt('open', 'All open', S.f.bucket) +
+      C.BUCKETS.map(function (b) { return opt(b, C.BUCKET_LABELS[b], S.f.bucket); }).join('') + '</select>' +
+      (visibleDeptList().length > 1 ? '<select data-on-change="filter" data-k="dept">' + opt('', 'All departments', S.f.dept) +
+        visibleDeptList().map(function (d) { return opt(d, d, S.f.dept); }).join('') + '</select>' : '') +
+      '<select data-on-change="group">' + groupable.map(function (g) { return opt(g[0], g[0] ? 'Group: ' + g[1] : g[1], S.group); }).join('') + '</select>' +
+      (S.f.q || S.f.status || S.f.dri || S.f.bucket || S.f.dept ? '<button class="btn" data-act="clearf">Clear</button>' : '') + '</div>';
+
+    if (canBulk && selIds.length) {
+      html += '<div class="bulkbar"><b>' + selIds.length + ' selected</b>' +
+        '<select data-on-change="bulkstatus"><option value="">Set status…</option>' + statusOptions().map(function (s) { return opt(s, s, ''); }).join('') + '</select>' +
+        '<select data-on-change="bulkdept"><option value="">Move to…</option>' + editableDepts().map(function (d) { return opt(d, d, ''); }).join('') + '</select>' +
+        '<button class="btn sm danger" data-act="bulkdel">Delete</button><button class="btn sm" data-act="selnone">Clear selection</button></div>';
+    }
+
+    if (!list.length) return html + '<div class="card empty">' + (S.items.length ? 'No items match these filters.' : 'No action items yet.' + (canBulk ? ' Add one, or use Bulk upload.' : '')) + '</div>';
+
+    var cols = (canBulk ? 1 : 0) + 3 + fields.length;
+    function th(key, label) {
+      var arrow = S.sort.key === key ? (S.sort.dir > 0 ? ' ▲' : ' ▼') : '';
+      return '<th data-act="sort" data-k="' + esc(key) + '">' + esc(label) + arrow + '</th>';
+    }
+    html += '<div class="tablewrap"><table><thead><tr>' +
+      (canBulk ? '<th><input type="checkbox" data-on-change="selall"' + (list.every(function (i) { return S.sel[i.id]; }) ? ' checked' : '') + ' aria-label="Select all"></th>' : '') +
+      th('dept', 'Department') + fields.map(function (f) { return th(f.key, f.label); }).join('') + th('bucket', 'Due') +
+      '<th>Latest note</th></tr></thead><tbody>';
+
+    function row(it) {
+      var cells = fields.map(function (f) {
+        var val = it.v[f.key];
+        if (f.key === 'topic') return '<td class="topic"><span class="lnk" data-act="open" data-id="' + it.id + '">' + esc(val) + '</span></td>';
+        if (f.key === 'status') {
+          return '<td>' + (C.canUpdateStatusAtAll(S.user) ? '<button class="btn sm" data-act="status" data-id="' + it.id + '">' + esc(val) + '</button>' : esc(val)) + '</td>';
+        }
+        return '<td>' + esc(fmtVal(f, val)) + '</td>';
+      }).join('');
+      return '<tr>' + (canBulk ? '<td>' + (C.canEditDept(u, it.dept) ? '<input type="checkbox" data-on-change="sel" data-id="' + it.id + '"' + (S.sel[it.id] ? ' checked' : '') + '>' : '') + '</td>' : '') +
+        '<td>' + esc(it.dept) + '</td>' + cells + '<td>' + badge(bucketOf(it)) + '</td><td><div class="note">' + esc(lastNote(it).slice(0, 140)) + '</div></td></tr>';
+    }
+
+    if (S.group) {
+      var groups = {}, order = [];
+      list.forEach(function (it) {
+        groupKeys(it, S.group).forEach(function (k) {
+          if (!groups[k]) { groups[k] = []; order.push(k); }
+          groups[k].push(it);
+        });
+      });
+      if (S.group === 'bucket') order.sort(function (a, b) {
+        return C.BUCKETS.map(function (x) { return C.BUCKET_LABELS[x]; }).indexOf(a) - C.BUCKETS.map(function (x) { return C.BUCKET_LABELS[x]; }).indexOf(b);
+      });
+      else if (fieldOf(S.group) && fieldOf(S.group).type === 'select') order.sort(function (a, b) { return fieldOf(S.group).options.indexOf(a) - fieldOf(S.group).options.indexOf(b); });
+      else order.sort();
+      order.forEach(function (k) {
+        html += '<tr class="grp"><td colspan="' + cols + '">' + esc(k) + ' <span class="muted">(' + groups[k].length + ')</span></td></tr>' + groups[k].map(row).join('');
+      });
+    } else {
+      html += list.map(row).join('');
+    }
+    return html + '</tbody></table></div>';
+  }
+
+  function csvFor(list) {
+    var fields = S.cfg.fields;
+    function q(v) { v = String(v == null ? '' : v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+    var lines = [['Department'].concat(fields.map(function (f) { return f.label; }), ['Due bucket', 'Latest note']).map(q).join(',')];
+    list.forEach(function (it) {
+      lines.push([it.dept].concat(fields.map(function (f) {
+        var v = it.v[f.key]; return Array.isArray(v) ? v.join(', ') : (v == null ? '' : v);
+      }), [C.BUCKET_LABELS[bucketOf(it)], lastNote(it)]).map(q).join(','));
+    });
+    return lines.join('\n');
+  }
+
+  /* ================= board ================= */
+  function viewBoard() {
+    var list = filtered();
+    var html = '<div class="head"><h2>Board</h2><span class="muted">Drag a card to change its status</span><span class="sp"></span>' +
+      (C.canEditAny(S.user) ? '<button class="btn primary" data-act="new">+ Add item</button>' : '') + '</div><div class="board">';
+    statusOptions().forEach(function (s) {
+      var col = list.filter(function (it) { return it.v.status === s; })
+        .sort(function (a, b) { return (a.v.due || '9999').localeCompare(b.v.due || '9999'); });
+      html += '<div class="col" data-drop="' + esc(s) + '"><h3><span>' + esc(s) + '</span><span class="muted">' + col.length + '</span></h3>' +
+        col.map(function (it) {
+          var drag = C.canEditDept(S.user, it.dept) || S.user.role === 'edit';
+          return '<div class="kcard" data-act="open" data-id="' + it.id + '"' + (drag ? ' draggable="true"' : '') + '>' + esc(it.v.topic) +
+            '<div class="meta"><span>' + esc(it.dept) + '</span><span>' + esc(it.v.dri || 'No DRI') + '</span>' +
+            (it.v.due ? badge(bucketOf(it)) + '<span>' + esc(C.fmtShort(it.v.due)) + '</span>' : '') + '</div></div>';
+        }).join('') + '</div>';
+    });
+    return html + '</div>';
+  }
+
+  /* ================= by DRI ================= */
+  function viewDRI() {
+    var list = C.buildReminders(filtered(), S.cfg, S.today);
+    var html = '<div class="head"><h2>By DRI</h2><span class="muted">' + list.length + ' people with open items</span></div>';
+    if (!list.length) return html + '<div class="card empty">No open items.</div>';
+    return html + '<div class="cards">' + list.map(function (r) {
+      var all = r.overdue.concat(r.today, r.soon, r.later, r.nodate);
+      return '<div class="card"><div class="row"><h3>' + esc(r.name) + '</h3><span class="sp"></span>' +
+        (r.overdue.length ? '<span class="badge b-overdue">' + r.overdue.length + ' overdue</span>' : '') +
+        '<span class="badge">' + all.length + ' open</span></div>' +
+        all.map(function (it) {
+          return '<div class="list-row" data-act="open" data-id="' + it.id + '">' + badge(bucketOf(it)) + '<span class="t">' + esc(it.v.topic) +
+            ' <span class="muted small">· ' + esc(it.dept) + '</span></span><span class="small muted">' + esc(C.fmtShort(it.v.due)) + '</span></div>';
+        }).join('') + '</div>';
+    }).join('') + '</div>';
+  }
+
+  /* ================= item editor ================= */
+  function fieldInput(f, val) {
+    var name = 'v_' + f.key, v = val == null ? '' : val;
+    switch (f.type) {
+      case 'longtext': return '<textarea name="' + name + '" rows="3">' + esc(v) + '</textarea>';
+      case 'date': return '<input type="date" name="' + name + '" value="' + esc(v) + '">';
+      case 'number': return '<input type="number" step="any" name="' + name + '" value="' + esc(v) + '">';
+      case 'select':
+        return '<select name="' + name + '">' + (f.key === 'status' ? '' : '<option value=""></option>') +
+          f.options.map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select>';
+      case 'tags': return '<input type="text" name="' + name + '" value="' + esc(Array.isArray(v) ? v.join(', ') : v) + '" placeholder="comma, separated" list="dl_' + f.key + '">' +
+        '<datalist id="dl_' + f.key + '">' + uniq([].concat.apply([], S.items.map(function (i) { return i.v[f.key] || []; }))).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist>';
+      case 'person': return '<input type="text" name="' + name + '" value="' + esc(v) + '" list="dl_people" placeholder="Name (separate several with commas)">';
+      default: return '<input type="text" name="' + name + '" value="' + esc(v) + '"' + (f.key === 'topic' ? ' required maxlength="1000"' : ' maxlength="500"') + '>';
+    }
+  }
+  function history(it) {
+    if (!it || !(it.notes || []).length) return '';
+    return '<h3>Updates</h3><div class="hist">' + it.notes.map(function (n) {
+      return '<div><b>' + esc(n.byName || 'Someone') + '</b> <span class="muted small">' + esc(fmtTime(n.at)) + '</span>' +
+        (n.status ? ' → <span class="badge">' + esc(n.status) + '</span>' : '') + (n.text ? '<br>' + esc(n.text) : '') + '</div>';
+    }).join('') + '</div>';
+  }
+  function noteBox(required) {
+    return '<label class="f"><span>Status note' + (required ? '' : ' (optional)') + ' · <span data-wc>0</span>/500 words</span>' +
+      '<textarea name="note" rows="3" data-on-input="wc"></textarea></label>';
+  }
+
+  function openItem(id) {
+    var it = itemById(id);
+    if (!it) return;
+    if (C.canEditDept(S.user, it.dept)) return openEditor(it);
+    // read-only view
+    openModal('<h2>' + esc(it.v.topic) + '</h2><p><span class="badge">' + esc(it.dept) + '</span> ' + badge(bucketOf(it)) + '</p>' +
+      '<table>' + shownFields().map(function (f) {
+        return '<tr><th>' + esc(f.label) + '</th><td>' + esc(fmtVal(f, it.v[f.key])) + '</td></tr>';
+      }).join('') + '</table>' + history(it) +
+      '<div class="foot">' + (C.canUpdateStatusAtAll(S.user) ? '<button class="btn primary" data-act="status" data-id="' + it.id + '">Update status</button>' : '') +
+      '<button class="btn" data-act="close">Close</button></div>');
+  }
+
+  function openEditor(it) {
+    var depts = editableDepts();
+    if (!depts.length) return toast('You have no departments you can edit');
+    var v = it ? it.v : { created: S.today, status: statusOptions()[0] };
+    var dept = it ? it.dept : (S.f.dept && depts.indexOf(S.f.dept) !== -1 ? S.f.dept : depts[0]);
+    var fields = S.cfg.fields.filter(function (f) { return !f.hidden || f.key === 'topic'; });
+    openModal('<form data-form="item" data-id="' + (it ? it.id : '') + '"><h2>' + (it ? 'Edit item' : 'New action item') + '</h2>' +
+      '<label class="f"><span>Department</span><select name="dept">' + depts.map(function (d) {
+        return '<option' + (d === dept ? ' selected' : '') + '>' + esc(d) + '</option>';
+      }).join('') + '</select></label>' +
+      fields.map(function (f) {
+        return '<label class="f"><span>' + esc(f.label) + '</span>' + fieldInput(f, v[f.key]) + '</label>';
+      }).join('') +
+      '<datalist id="dl_people">' + knownNames().map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
+      noteBox(false) + '<div class="err"></div>' + history(it) +
+      '<div class="foot">' + (it ? '<button class="btn danger" type="button" data-act="delitem" data-id="' + it.id + '">Delete</button><span class="sp"></span>' : '') +
+      '<button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>', true);
+  }
+
+  function readFormValues(form) {
+    var v = {};
+    S.cfg.fields.forEach(function (f) {
+      var el = form.elements['v_' + f.key];
+      if (!el) return;
+      var val = el.value.trim();
+      if (f.type === 'tags') v[f.key] = val ? val.split(',').map(function (s) { return s.trim(); }).filter(Boolean) : [];
+      else if (f.type === 'number') v[f.key] = val === '' ? '' : Number(val);
+      else v[f.key] = val;
+    });
+    return v;
+  }
+
+  function saveItemForm(form) {
+    var err = $('.err', form), id = form.getAttribute('data-id');
+    var note = form.note.value.trim();
+    if (C.countWords(note) > 500) { err.textContent = 'Notes are limited to 500 words'; return; }
+    var body = { dept: form.dept.value, v: readFormValues(form), note: note };
+    var p = id ? api('PUT', '/items/' + id, body) : api('POST', '/items', body);
+    p.then(function () { closeModal(); toast(id ? 'Saved' : 'Item added'); return refresh(); })
+      .catch(function (e) { err.textContent = e.message; });
+  }
+
+  function openStatus(id, preset) {
+    var it = itemById(id);
+    if (!it) return;
+    var opts = statusOptions().filter(function (s) { return C.canSetStatus(S.user, it.dept, s); });
+    if (!opts.length) return toast('You cannot change the status of this item');
+    var cur = preset || it.v.status;
+    var mustNote = S.user.role === 'edit';
+    openModal('<form data-form="status" data-id="' + it.id + '"><h2>Update status</h2><p>' + esc(it.v.topic) +
+      ' <span class="muted small">· ' + esc(it.dept) + '</span></p>' +
+      '<label class="f"><span>Status</span><select name="status">' + opts.map(function (s) {
+        return '<option' + (s === cur ? ' selected' : '') + '>' + esc(s) + '</option>';
+      }).join('') + '</select></label>' +
+      noteBox(false) + (mustNote ? '<p class="muted small">A note is required when marking an item ' + esc(S.cfg.doneStatus) + '.</p>' : '') +
+      '<div class="err"></div>' + history(it) +
+      '<div class="foot"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>');
+  }
+
+  function saveStatusForm(form) {
+    var err = $('.err', form), status = form.status.value, note = form.note.value.trim();
+    if (C.countWords(note) > 500) { err.textContent = 'Notes are limited to 500 words'; return; }
+    if (S.user.role === 'edit' && status === S.cfg.doneStatus && !note) { err.textContent = 'Add a note when marking an item ' + S.cfg.doneStatus; return; }
+    api('PATCH', '/items/' + form.getAttribute('data-id') + '/status', { status: status, note: note })
+      .then(function () { closeModal(); toast('Status updated'); return refresh(); })
+      .catch(function (e) { err.textContent = e.message; });
+  }
+
+  /* ================= reminders ================= */
+  function viewReminders() {
+    var list = C.buildReminders(S.items, S.cfg, S.today).filter(function (r) { return C.reminderHasContent(r, S.cfg); });
+    var canSend = C.canSendReminders(S.user) && S.mailEnabled;
+    var lr = S.lastRun;
+    var html = '<div class="head"><h2>Reminders</h2><span class="muted">' +
+      (lr ? 'Last automatic run: ' + esc(C.fmtLong(lr.date)) + ' · ' + lr.sent + ' sent · ' + lr.skipped + ' without email or failed' : 'No automatic run yet') +
+      '</span><span class="sp"></span>' +
+      (canSend ? '<button class="btn primary" data-act="sendall">Email all now</button>' : '') + '</div>' +
+      (S.mailEnabled ? '' : '<div class="card section"><b>Email is not set up.</b> <span class="muted">Add SMTP_USER and SMTP_PASS on Render to send emails. You can still use the Email, WhatsApp and Copy buttons.</span></div>');
+    html += list.length ? '<div class="cards">' + list.map(function (r) {
+      var p = personFor(r.name), msg = C.reminderText(r, S.cfg, S.today, location.origin);
+      var email = p && p.email, phone = p && p.phone ? p.phone.replace(/[^\d]/g, '') : '';
+      if (phone.length === 10) phone = '91' + phone;
+      return '<div class="card"><div class="row"><h3>' + esc(r.name) + '</h3><span class="sp"></span>' +
+        (r.overdue.length ? '<span class="badge b-overdue">' + r.overdue.length + ' overdue</span>' : '') +
+        (r.today.length ? '<span class="badge b-today">' + r.today.length + ' today</span>' : '') + '</div>' +
+        '<div class="small muted">' + (email ? esc(email) : 'No email in contacts') + (p && p.phone ? ' · ' + esc(p.phone) : '') +
+        ' · <a href="#" data-act="editcontact" data-name="' + esc(r.name) + '">edit contact</a></div>' +
+        '<pre class="msg">' + esc(msg.subject + '\n\n' + msg.body) + '</pre><div class="row">' +
+        '<a class="btn sm" href="mailto:' + esc(email || '') + '?subject=' + encodeURIComponent(msg.subject) + '&body=' + encodeURIComponent(msg.body) + '">Email</a>' +
+        '<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/' + esc(phone) + '?text=' + encodeURIComponent(msg.body) + '">WhatsApp</a>' +
+        '<button class="btn sm" data-act="copymsg" data-name="' + esc(r.name) + '">Copy</button>' +
+        (canSend ? '<button class="btn sm" data-act="sendone" data-name="' + esc(r.name) + '">Send now</button>' : '') + '</div></div>';
+    }).join('') + '</div>' : '<div class="card empty">No DRI has open items that need a reminder.</div>';
+
+    html += '<div class="head"><h2>DRI contacts</h2><span class="muted">Used for reminder emails. If a DRI has no contact, an app user with the same name is used.</span><span class="sp"></span>' +
+      '<button class="btn" data-act="editcontact" data-name="">+ Add contact</button></div>';
+    html += S.people.length ? '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th></th></tr></thead><tbody>' +
+      S.people.map(function (p) {
+        return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.email) + '</td><td>' + esc(p.phone) + '</td><td class="row">' +
+          '<button class="btn sm" data-act="editcontact" data-name="' + esc(p.name) + '">Edit</button>' +
+          '<button class="btn sm danger" data-act="delcontact" data-key="' + esc(p.key) + '">Remove</button></td></tr>';
+      }).join('') + '</tbody></table></div>' : '<div class="card empty">No contacts yet. Add them here or include DRI Email / DRI Phone columns in a bulk upload.</div>';
+    return html;
+  }
+
+  function openContact(name) {
+    var p = name ? (personFor(name) || { name: name, email: '', phone: '' }) : { name: '', email: '', phone: '' };
+    openModal('<form data-form="contact"><h2>DRI contact</h2>' +
+      '<label class="f"><span>Name (must match the DRI name)</span><input type="text" name="name" required value="' + esc(p.name) + '"></label>' +
+      '<label class="f"><span>Email</span><input type="email" name="email" value="' + esc(p.email) + '"></label>' +
+      '<label class="f"><span>Phone / WhatsApp (with country code, e.g. 919812345678)</span><input type="text" name="phone" value="' + esc(p.phone) + '"></label>' +
+      '<div class="err"></div><div class="foot"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>');
+  }
+  function saveContactForm(form) {
+    api('PUT', '/people', { name: form.name.value, email: form.email.value, phone: form.phone.value })
+      .then(function () { closeModal(); toast('Contact saved'); return refresh(); })
+      .catch(function (e) { $('.err', form).textContent = e.message; });
+  }
+  function sendReminders(names) {
+    var label = names ? names[0] : 'everyone';
+    if (!confirm('Send reminder email to ' + label + ' now?')) return;
+    toast('Sending…');
+    api('POST', '/reminders/send', names ? { names: names } : {}).then(function (r) {
+      var failed = r.detail.filter(function (d) { return d.status !== 'sent'; }).map(function (d) { return d.name + ' (' + (d.status === 'no_email' ? 'no email' : 'failed') + ')'; });
+      toast(r.sent + ' sent' + (failed.length ? ' · not sent: ' + failed.join(', ') : ''));
+    }).catch(fail);
+  }
+
+  /* ================= bulk upload ================= */
+  var SYN = {
+    dept: ['department', 'dept', 'team', 'function', 'vertical', 'bu', 'businessunit'],
+    topic: ['actionitemtopic', 'actionitem', 'actionitems', 'action', 'task', 'tasks', 'topic', 'item', 'description', 'actionpoint', 'actionpoints', 'ap', 'todo'],
+    created: ['creationdate', 'created', 'createdon', 'date', 'meetingdate', 'raisedon', 'startdate'],
+    dri: ['dri', 'owner', 'assignee', 'assignedto', 'responsible', 'poc', 'spoc'],
+    due: ['completiondate', 'duedate', 'due', 'deadline', 'targetdate', 'eta', 'tat', 'closuredate', 'enddate'],
+    status: ['status', 'state', 'progress', 'currentstatus'],
+    _email: ['email', 'driemail', 'owneremail', 'emailid', 'mail'],
+    _phone: ['phone', 'whatsapp', 'mobile', 'phonenumber', 'contactnumber', 'driphone', 'ownerphone']
+  };
+  var SERIAL = ['srno', 'sno', 'sr', 'slno', 'serialno', 'serialnumber', 'no', 'id', 'sn', ''];
+  var MONTH_IDX = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function mkDate(y, m, d) {
+    if (y < 100) y += 2000;
+    var iso = y + '-' + pad(m) + '-' + pad(d);
+    return C.isISODate(iso) ? iso : null;
+  }
+  function parseDate(val) {
+    if (val == null || val === '') return null;
+    if (typeof val === 'number') {
+      if (val > 20000 && val < 80000) return new Date(Date.UTC(1899, 11, 30) + Math.round(val) * 86400000).toISOString().slice(0, 10);
+      return null;
+    }
+    var s = String(val).trim(), m;
+    if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return mkDate(+m[1], +m[2], +m[3]);
+    if ((m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/))) {
+      var d = +m[1], mo = +m[2];
+      if (mo > 12 && d <= 12) { var t = d; d = mo; mo = t; }
+      return mkDate(+m[3], mo, d);
+    }
+    if (/^\d{5}$/.test(s)) return parseDate(+s);
+    var year = +S.today.slice(0, 4);
+    if ((m = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s\-]+([a-z]{3,})\.?,?[\s\-]*(\d{2,4})?$/i))) {
+      var mi = MONTH_IDX[m[2].slice(0, 3).toLowerCase()];
+      return mi ? mkDate(m[3] ? +m[3] : year, mi, +m[1]) : null;
+    }
+    if ((m = s.match(/^([a-z]{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{2,4})?$/i))) {
+      var mj = MONTH_IDX[m[1].slice(0, 3).toLowerCase()];
+      return mj ? mkDate(m[3] ? +m[3] : year, mj, +m[2]) : null;
+    }
+    return null;
+  }
+
+  function matchStatus(raw, newStatuses) {
+    var opts = statusOptions(), n = norm(raw);
+    function has(s) { return opts.filter(function (o) { return norm(o) === norm(s); })[0]; }
+    var exact = opts.filter(function (o) { return norm(o) === n; })[0];
+    if (exact) return exact;
+    if (['done', 'completed', 'complete', 'closed', 'resolved', 'finished'].indexOf(n) !== -1) return S.cfg.doneStatus;
+    if (['picked', 'assigned', 'acknowledged'].indexOf(n) !== -1 && has('Picked')) return has('Picked');
+    if (['wip', 'inprogress', 'ongoing', 'started'].indexOf(n) !== -1 && has('In Progress')) return has('In Progress');
+    if (['blocked', 'onhold', 'hold', 'stuck', 'delayed', 'atrisk'].indexOf(n) !== -1 && has('Blocked')) return has('Blocked');
+    if (!n || ['open', 'pending', 'todo', 'new', 'yettostart', 'notstarted'].indexOf(n) !== -1) return opts[0];
+    if (C.isAdminPlus(S.user) && newStatuses) {
+      var label = String(raw).trim().slice(0, 60);
+      var ex = newStatuses.filter(function (s) { return norm(s) === n; })[0];
+      if (!ex) newStatuses.push(label);
+      return ex || label;
+    }
+    return opts[0];
+  }
+
+  function matchDept(raw) {
+    if (raw == null) return null;
+    var n = norm(raw), depts = S.cfg.departments;
+    if (!n) return null;
+    var hit = depts.filter(function (d) { return norm(d) === n; })[0];
+    if (hit) return hit;
+    hit = depts.filter(function (d) { return String(d).toLowerCase().split(/[^a-z0-9]+/).indexOf(n) !== -1; })[0];
+    if (hit) return hit;
+    if (n.length >= 3) {
+      hit = depts.filter(function (d) { var dn = norm(d); return dn.indexOf(n) !== -1 || n.indexOf(dn) !== -1; })[0];
+      if (hit) return hit;
+    }
+    var kw = [[/nbfc|bank|partner|lend|loan/, 'lender'], [/talent|recruit|hiring|people|hr/, 'hr'], [/sale|revenue|bd/, 'sales'], [/product|tech|engineering/, 'product']];
+    for (var i = 0; i < kw.length; i++) {
+      if (kw[i][0].test(n)) {
+        hit = depts.filter(function (d) { return norm(d).indexOf(kw[i][1]) !== -1; })[0];
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  function guessTarget(header, used) {
+    var n = norm(header);
+    if (SERIAL.indexOf(n) !== -1) return 'ignore';
+    var byLabel = S.cfg.fields.filter(function (f) { return norm(f.label) === n; })[0];
+    if (byLabel && !used[byLabel.key]) return byLabel.key;
+    for (var k in SYN) {
+      if (SYN[k].indexOf(n) !== -1 && !used[k]) return k;
+    }
+    return C.isAdminPlus(S.user) ? 'new' : 'ignore';
+  }
+
+  function guessType(values) {
+    var vals = values.filter(function (v) { return v !== '' && v != null; });
+    if (!vals.length) return 'text';
+    // Excel date cells are already turned into YYYY-MM-DD strings by readFile.
+    if (vals.every(function (v) { return typeof v === 'string' && parseDate(v); })) return 'date';
+    if (vals.every(function (v) { return typeof v === 'number' || /^-?\d+(\.\d+)?$/.test(String(v).trim()); })) return 'number';
+    var strs = vals.map(String);
+    var avg = strs.reduce(function (a, s) { return a + s.length; }, 0) / strs.length;
+    if (avg > 120) return 'longtext';
+    if (strs.filter(function (s) { return s.indexOf(',') !== -1; }).length > strs.length / 2 && avg < 80) return 'tags';
+    var distinct = uniq(strs.map(function (s) { return s.trim(); }));
+    if (vals.length >= 5 && distinct.length <= 10 && avg < 30) return 'select';
+    return 'text';
+  }
+
+  function parseWorkbook(sheets) {
+    // sheets: [{name, rows: [[...]]}]
+    var records = [], headers = [];
+    sheets.forEach(function (sh) {
+      var rows = sh.rows, hi = -1;
+      for (var i = 0; i < Math.min(rows.length, 10); i++) {
+        if (rows[i].filter(function (c) { return String(c).trim() !== ''; }).length >= 2) { hi = i; break; }
+      }
+      if (hi === -1) return;
+      var hdr = rows[hi].map(function (h) { return String(h).trim(); });
+      hdr.forEach(function (h) { if (h && headers.indexOf(h) === -1) headers.push(h); });
+      for (var r = hi + 1; r < rows.length; r++) {
+        var row = rows[r];
+        if (!row.some(function (c) { return String(c).trim() !== ''; })) continue;
+        var rec = { _sheet: sh.name };
+        hdr.forEach(function (h, ci) { if (h) rec[h] = row[ci] == null ? '' : row[ci]; });
+        records.push(rec);
+      }
+    });
+    var used = {}, map = {};
+    headers.forEach(function (h) {
+      var t = guessTarget(h, used);
+      if (t !== 'ignore' && t !== 'new') used[t] = 1;
+      map[h] = t;
+    });
+    S.up = { records: records, headers: headers, map: map, fallback: editableDepts()[0] || '', multiSheet: sheets.length > 1, result: null };
+    render();
+  }
+
+  function readFile(file) {
+    if (!window.XLSX) return toast('The spreadsheet reader did not load. Check your connection and reload.');
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var wb = window.XLSX.read(new Uint8Array(reader.result), { type: 'array' });
+        // Turn date-formatted number cells into ISO strings so they aren't read as plain numbers.
+        wb.SheetNames.forEach(function (n) {
+          var ws = wb.Sheets[n];
+          Object.keys(ws).forEach(function (addr) {
+            var c = ws[addr];
+            if (addr[0] === '!' || !c || c.t !== 'n' || !c.z || !window.XLSX.SSF.is_date(c.z)) return;
+            var iso = parseDate(c.v);
+            if (iso) { c.t = 's'; c.v = iso; }
+          });
+        });
+        parseWorkbook(wb.SheetNames.map(function (n) {
+          return { name: n, rows: window.XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) };
+        }));
+      } catch (e) { toast('Could not read that file: ' + e.message); }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+  function readPaste(text) {
+    var rows = text.replace(/\r/g, '').split('\n').map(function (l) { return l.split('\t'); });
+    parseWorkbook([{ name: '', rows: rows }]);
+  }
+
+  function slugKey(label, taken) {
+    var base = 'f_' + (label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 36) || 'field');
+    var k = base, i = 2;
+    while (taken[k]) k = base + '_' + (i++);
+    taken[k] = 1;
+    return k;
+  }
+
+  // Turn the mapped records into items, without sending anything.
+  function buildUpload() {
+    var up = S.up, map = up.map, ed = editableDepts();
+    var newStatuses = [], newFields = [], taken = {};
+    S.cfg.fields.forEach(function (f) { taken[f.key] = 1; });
+    var colField = {};
+    up.headers.forEach(function (h) {
+      var t = map[h];
+      if (t === 'new') {
+        var vals = up.records.map(function (r) { return r[h]; });
+        var type = guessType(vals);
+        var nf = { key: slugKey(h, taken), label: h.slice(0, 60), type: type };
+        if (type === 'select') nf.options = uniq(vals.filter(function (v) { return v !== ''; }).map(function (v) { return String(v).trim(); })).slice(0, 100);
+        newFields.push(nf);
+        colField[h] = nf;
+      } else if (t !== 'ignore' && t !== 'dept' && t !== '_email' && t !== '_phone') {
+        colField[h] = fieldOf(t);
+      }
+    });
+    var deptCol = up.headers.filter(function (h) { return map[h] === 'dept'; })[0];
+    var emailCol = up.headers.filter(function (h) { return map[h] === '_email'; })[0];
+    var phoneCol = up.headers.filter(function (h) { return map[h] === '_phone'; })[0];
+    var hasTopic = up.headers.some(function (h) { return map[h] === 'topic'; });
+
+    var seen = {};
+    S.items.forEach(function (it) { seen[it.dept + '|' + String(it.v.topic || '').trim().toLowerCase() + '|' + C.personKey(it.v.dri)] = 1; });
+    var items = [], people = [], dup = 0, outside = 0, noTopic = 0, badDates = 0;
+    up.records.forEach(function (rec) {
+      var dept = (deptCol && matchDept(rec[deptCol])) || (up.multiSheet && matchDept(rec._sheet)) || up.fallback;
+      var v = {};
+      Object.keys(colField).forEach(function (h) {
+        var f = colField[h], raw = rec[h];
+        if (!f || raw === '' || raw == null) return;
+        if (f.type === 'date') { var d = parseDate(raw); if (d) v[f.key] = d; else badDates++; }
+        else if (f.type === 'number') { var n = Number(raw); if (isFinite(n)) v[f.key] = n; }
+        else if (f.type === 'tags') v[f.key] = String(raw).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        else if (f.key === 'status') v.status = matchStatus(raw, newStatuses);
+        else if (f.type === 'select') {
+          var o = (f.options || []).filter(function (x) { return norm(x) === norm(raw); })[0];
+          if (o) v[f.key] = o;
+        } else v[f.key] = String(raw).trim();
+      });
+      if (!v.topic) { noTopic++; return; }
+      if (!v.status) v.status = statusOptions()[0];
+      if (!v.created) v.created = S.today;
+      if (v.dri && (emailCol || phoneCol)) {
+        var names = C.splitDRIs(v.dri);
+        if (names.length === 1) people.push({ name: names[0], email: emailCol ? String(rec[emailCol]).trim() : '', phone: phoneCol ? String(rec[phoneCol]).trim() : '' });
+      }
+      if (!dept || ed.indexOf(dept) === -1) { outside++; return; }
+      var key = dept + '|' + String(v.topic).trim().toLowerCase() + '|' + C.personKey(v.dri);
+      if (seen[key]) { dup++; return; }
+      seen[key] = 1;
+      items.push({ dept: dept, v: v });
+    });
+    return { items: items, people: people, dup: dup, outside: outside, noTopic: noTopic, badDates: badDates,
+      newStatuses: newStatuses, newFields: newFields, hasTopic: hasTopic };
+  }
+
+  var TEMPLATE = ['Department', 'Action Item Topic', 'Creation Date', 'DRI', 'Completion Date', 'Status', 'DRI Email', 'DRI Phone'].join('\t') + '\n' +
+    ['Sales', 'Send Q3 deck to leadership', '18/11/2026', 'Priya Sharma', '25/11/2026', 'Not Started', 'priya@example.com', '919800000000'].join('\t');
+
+  function viewUpload() {
+    var html = '<div class="head"><h2>Bulk upload</h2><span class="sp"></span><button class="btn" data-act="template">Copy template</button></div>';
+    if (!S.up) {
+      return html + '<div class="two"><div class="card"><h3>Upload a file</h3><p class="muted">.xlsx, .xls, .csv or .tsv. With several sheets, each sheet name is used as the department.</p>' +
+        '<input type="file" accept=".xlsx,.xls,.csv,.tsv" data-on-change="file"></div>' +
+        '<div class="card"><h3>Or paste rows</h3><p class="muted">Copy rows (with the header row) from Excel or Google Sheets and paste here.</p>' +
+        '<textarea id="paste" rows="7" placeholder="Paste here…"></textarea><div class="row"><button class="btn primary" data-act="readpaste">Read pasted rows</button></div></div></div>';
+    }
+    var up = S.up, b = buildUpload(), isAP = C.isAdminPlus(S.user);
+    var targets = [['ignore', 'Ignore'], ['dept', 'Department']].concat(S.cfg.fields.map(function (f) { return [f.key, f.label]; }),
+      [['_email', 'DRI email'], ['_phone', 'DRI phone']], isAP ? [['new', 'New field']] : []);
+    html += '<div class="card section"><div class="row"><h3>' + up.records.length + ' rows found</h3><span class="sp"></span><button class="btn" data-act="upreset">Start over</button></div>' +
+      '<p class="muted">Check how each column is used.' + (isAP ? ' Unmatched columns can become new fields.' : ' Unmatched columns are ignored.') + '</p><div class="mapgrid">' +
+      '<b class="small">Column</b><b class="small">Use as</b><b class="small">Examples</b>' +
+      up.headers.map(function (h, i) {
+        var ex = up.records.slice(0, 3).map(function (r) { return r[h]; }).filter(function (v) { return v !== ''; }).join(' · ');
+        return '<span>' + esc(h) + '</span><select data-on-change="map" data-i="' + i + '">' + targets.map(function (t) {
+          return '<option value="' + esc(t[0]) + '"' + (up.map[h] === t[0] ? ' selected' : '') + '>' + esc(t[1]) + '</option>';
+        }).join('') + '</select><span class="ex">' + esc(ex) + '</span>';
+      }).join('') + '</div>' +
+      '<label class="f"><span>Department for rows without one</span><select data-on-change="fallback">' +
+      '<option value="">Skip those rows</option>' + editableDepts().map(function (d) { return '<option' + (d === up.fallback ? ' selected' : '') + '>' + esc(d) + '</option>'; }).join('') + '</select></label></div>';
+
+    html += '<div class="card section"><h3>Summary</h3><ul>' +
+      '<li><b>' + b.items.length + '</b> items ready to add</li>' +
+      (b.dup ? '<li>' + b.dup + ' duplicates will be skipped (same department, topic and DRI)</li>' : '') +
+      (b.outside ? '<li>' + b.outside + ' rows outside your departments, or with no department, will be skipped</li>' : '') +
+      (b.noTopic ? '<li>' + b.noTopic + ' rows without a topic will be skipped</li>' : '') +
+      (b.badDates ? '<li>' + b.badDates + ' dates could not be read and will be left blank</li>' : '') +
+      (b.newStatuses.length ? '<li>New statuses to add: ' + esc(b.newStatuses.join(', ')) + '</li>' : '') +
+      (b.newFields.length ? '<li>New fields to add: ' + esc(b.newFields.map(function (f) { return f.label + ' (' + f.type + ')'; }).join(', ')) + '</li>' : '') +
+      (b.people.length ? '<li>' + uniq(b.people.map(function (p) { return C.personKey(p.name); })).length + ' DRI contacts will be saved (only empty email or phone is filled in)</li>' : '') +
+      '</ul>' + (b.hasTopic ? '' : '<p class="err">Map one column to Action Item Topic.</p>') +
+      '<div class="row"><button class="btn primary" data-act="doupload"' + (b.items.length ? '' : ' disabled') + '>Upload ' + b.items.length + ' items</button></div></div>';
+
+    if (b.items.length) {
+      var fs = shownFields();
+      html += '<h3>Preview (first 20)</h3><div class="tablewrap"><table><thead><tr><th>Department</th>' + fs.map(function (f) { return '<th>' + esc(f.label) + '</th>'; }).join('') +
+        '</tr></thead><tbody>' + b.items.slice(0, 20).map(function (it) {
+          return '<tr><td>' + esc(it.dept) + '</td>' + fs.map(function (f) { return '<td>' + esc(fmtVal(f, it.v[f.key])) + '</td>'; }).join('') + '</tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    if (up.result) html += '<div class="card section"><h3>Last upload</h3><pre class="msg">' + esc(up.result) + '</pre></div>';
+    return html;
+  }
+
+  function doUpload() {
+    var b = buildUpload(), chain = Promise.resolve();
+    if (b.newFields.length || b.newStatuses.length) {
+      var cfg = C.clone(S.cfg);
+      var st = cfg.fields.filter(function (f) { return f.key === 'status'; })[0];
+      b.newStatuses.forEach(function (s) {
+        if (st.options.indexOf(s) === -1) {
+          var di = st.options.indexOf(cfg.doneStatus);
+          st.options.splice(di === -1 ? st.options.length : di, 0, s);
+        }
+      });
+      cfg.fields = cfg.fields.concat(b.newFields);
+      chain = chain.then(function () { return api('PUT', '/config', { config: cfg }); }).then(function (r) { S.cfg = r.config; });
+    }
+    var total = { inserted: 0, duplicates: 0, rejected: [] };
+    var btn = $('[data-act=doupload]'); if (btn) { btn.disabled = true; btn.textContent = 'Uploading…'; }
+    for (var i = 0; i < b.items.length; i += 3000) {
+      (function (chunk, offset) {
+        chain = chain.then(function () { return api('POST', '/items/bulk', { items: chunk }); }).then(function (r) {
+          total.inserted += r.inserted; total.duplicates += r.duplicates;
+          r.rejected.forEach(function (x) { total.rejected.push({ row: x.row + offset, error: x.error }); });
+        });
+      })(b.items.slice(i, i + 3000), i);
+    }
+    if (b.people.length) chain = chain.then(function () { return api('POST', '/people/bulk', { people: b.people }); });
+    chain.then(function () {
+      var msg = total.inserted + ' items added';
+      if (total.duplicates) msg += ', ' + total.duplicates + ' duplicates skipped';
+      if (total.rejected.length) msg += ', ' + total.rejected.length + ' rejected';
+      toast(msg);
+      var detail = msg + (total.rejected.length ? '\n\n' + total.rejected.slice(0, 100).map(function (x) { return 'Row ' + x.row + ': ' + x.error; }).join('\n') : '');
+      var keep = S.up;
+      return loadData().then(function () {
+        if (total.rejected.length) { keep.result = detail; S.up = keep; }
+        else { S.up = null; S.view = 'items'; }
+        render();
+      });
+    }).catch(function (e) { fail(e); render(); });
+  }
+
+  /* ================= setup ================= */
+  function makeDraft() {
+    var c = C.clone(S.cfg);
+    S.draft = {
+      depts: c.departments.map(function (d) { return { orig: d, name: d }; }),
+      statuses: fieldOf('status').options.map(function (s) { return { orig: s, name: s }; }),
+      fields: c.fields.filter(function (f) { return f.key !== 'status'; }).concat([]),
+      statusField: c.fields.filter(function (f) { return f.key === 'status'; })[0],
+      order: c.fields.map(function (f) { return f.key; }),
+      doneStatus: c.doneStatus, soonDays: c.soonDays, sender: c.sender, includeLater: c.includeLater
+    };
+    S.draft.allFields = c.fields; // keeps order, including status
+  }
+  function viewSetup() {
+    if (!S.draft) makeDraft();
+    var d = S.draft;
+    function list(kind, arr) {
+      return '<div class="setlist">' + arr.map(function (x, i) {
+        return '<div><input type="text" value="' + esc(x.name) + '" data-on-input="setname" data-kind="' + kind + '" data-i="' + i + '" maxlength="60">' +
+          '<button class="btn sm" data-act="setmove" data-kind="' + kind + '" data-i="' + i + '" data-d="-1" title="Move up">↑</button>' +
+          '<button class="btn sm" data-act="setmove" data-kind="' + kind + '" data-i="' + i + '" data-d="1" title="Move down">↓</button>' +
+          '<button class="btn sm danger" data-act="setdel" data-kind="' + kind + '" data-i="' + i + '">Remove</button></div>';
+      }).join('') + '</div><div class="row"><input type="text" id="add_' + kind + '" placeholder="Add…" maxlength="60"><button class="btn" data-act="setadd" data-kind="' + kind + '">Add</button></div>';
+    }
+    var fieldsHtml = d.allFields.map(function (f, i) {
+      if (f.key === 'status') return '<tr><td><b>' + esc(f.label) + '</b></td><td>select</td><td colspan="3" class="muted small">Options are edited under Statuses</td><td></td></tr>';
+      return '<tr><td><input type="text" value="' + esc(f.label) + '" data-on-input="flabel" data-i="' + i + '" maxlength="60"></td>' +
+        '<td>' + (f.builtin ? esc(f.type) : '<select data-on-change="ftype" data-i="' + i + '">' + C.FIELD_TYPES.map(function (t) {
+          return '<option' + (t === f.type ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select>') + '</td>' +
+        '<td>' + (f.type === 'select' ? '<input type="text" value="' + esc((f.options || []).join(', ')) + '" data-on-input="fopts" data-i="' + i + '" placeholder="Option 1, Option 2">' : '') + '</td>' +
+        '<td>' + (f.key === 'topic' ? '' : '<label class="small"><input type="checkbox" data-on-change="fhide" data-i="' + i + '"' + (f.hidden ? ' checked' : '') + '> Hidden</label>') + '</td>' +
+        '<td class="row"><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="-1">↑</button><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="1">↓</button></td>' +
+        '<td>' + (f.builtin ? '<span class="muted small">built-in</span>' : '<button class="btn sm danger" data-act="fdel" data-i="' + i + '">Delete</button>') + '</td></tr>';
+    }).join('');
+    return '<div class="head"><h2>Fields & setup</h2><span class="sp"></span><button class="btn" data-act="setreset">Discard changes</button><button class="btn primary" data-act="setsave">Save changes</button></div>' +
+      '<div class="two"><div class="card section"><h3>Departments</h3><p class="muted small">Renaming updates every task and user. A department with tasks can\'t be removed.</p>' + list('depts', d.depts) + '</div>' +
+      '<div class="card section"><h3>Statuses</h3>' + list('statuses', d.statuses) +
+      '<label class="f"><span>Done status</span><select data-on-change="donestatus">' + d.statuses.map(function (s) {
+        return '<option' + (s.name === d.doneStatus || s.orig === d.doneStatus ? ' selected' : '') + ' value="' + esc(s.orig || s.name) + '">' + esc(s.name) + '</option>';
+      }).join('') + '</select></label></div></div>' +
+      '<div class="card section"><h3>Fields</h3><div class="tablewrap"><table><thead><tr><th>Label</th><th>Type</th><th>Options</th><th></th><th>Order</th><th></th></tr></thead><tbody>' +
+      fieldsHtml + '</tbody></table></div><div class="row"><input type="text" id="nf_label" placeholder="New field label" maxlength="60">' +
+      '<select id="nf_type">' + C.FIELD_TYPES.map(function (t) { return '<option>' + t + '</option>'; }).join('') + '</select>' +
+      '<button class="btn" data-act="fadd">Add field</button></div></div>' +
+      '<div class="card section"><h3>Reminders</h3><div class="grid2">' +
+      '<label class="f"><span>"Due soon" means within this many days</span><input type="number" min="0" max="30" value="' + esc(d.soonDays) + '" data-on-input="soondays"></label>' +
+      '<label class="f"><span>Signed as</span><input type="text" value="' + esc(d.sender) + '" data-on-input="sender" maxlength="80"></label></div>' +
+      '<label><input type="checkbox" data-on-change="inclater"' + (d.includeLater ? ' checked' : '') + '> Include items not yet urgent in reminders</label></div>' +
+      '<div class="card section"><h3>Danger zone</h3><div class="row"><button class="btn danger" data-act="deldone">Delete all done items</button>' +
+      '<button class="btn danger" data-act="delall">Delete everything</button></div></div>';
+  }
+  function saveSetup() {
+    var d = S.draft, renames = {}, statusRenames = {};
+    d.depts.forEach(function (x) { x.name = x.name.trim(); if (x.orig && x.name && x.orig !== x.name) renames[x.orig] = x.name; });
+    d.statuses.forEach(function (x) { x.name = x.name.trim(); if (x.orig && x.name && x.orig !== x.name) statusRenames[x.orig] = x.name; });
+    var opts = d.statuses.map(function (x) { return x.name; }).filter(Boolean);
+    var doneEntry = d.statuses.filter(function (x) { return (x.orig || x.name) === d.doneStatus; })[0];
+    var fields = d.allFields.map(function (f) {
+      var c = C.clone(f);
+      if (c.key === 'status') c.options = opts;
+      return c;
+    });
+    var cfg = {
+      departments: d.depts.map(function (x) { return x.name; }).filter(Boolean),
+      fields: fields,
+      doneStatus: doneEntry ? doneEntry.name : opts[opts.length - 1],
+      soonDays: d.soonDays, sender: d.sender, includeLater: d.includeLater
+    };
+    api('PUT', '/config', { config: cfg, renames: renames, statusRenames: statusRenames }).then(function () {
+      toast('Setup saved'); S.draft = null; S.f.dept = ''; S.f.status = '';
+      return refresh();
+    }).catch(fail);
+  }
+
+  /* ================= users ================= */
+  function loadUsers() {
+    api('GET', '/users').then(function (r) { S.users = r.users; if (S.view === 'users') render(); }).catch(fail);
+  }
+  function deptChips(selected, attrs) {
+    return S.cfg.departments.map(function (d) {
+      return '<button type="button" class="chip' + (selected.indexOf(d) !== -1 ? ' on' : '') + '" ' + attrs + ' data-dept="' + esc(d) + '">' + esc(d) + '</button>';
+    }).join('');
+  }
+  function viewUsers() {
+    var html = '<div class="head"><h2>Users & roles</h2><span class="sp"></span><button class="btn primary" data-act="adduser">+ Add user</button></div>' +
+      '<p class="muted small">Admin plus and Admin see every department. Edit plus needs at least one department. Edit and View with no department picked see all departments.</p>';
+    if (!S.users) return html + '<div class="card empty">Loading…</div>';
+    return html + '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Departments</th><th>Last login</th><th></th></tr></thead><tbody>' +
+      S.users.map(function (u) {
+        var admin = u.role === 'admin_plus' || u.role === 'admin';
+        return '<tr' + (u.active ? '' : ' class="muted"') + '><td>' + esc(u.name) + (u.active ? '' : ' <span class="badge">inactive</span>') +
+          (u.mustChangePassword ? ' <span class="badge">temp password</span>' : '') + '</td><td>' + esc(u.email) + '</td>' +
+          '<td><select data-on-change="urole" data-id="' + u.id + '">' + C.ROLES.map(function (r) {
+            return '<option value="' + r + '"' + (r === u.role ? ' selected' : '') + '>' + esc(C.ROLE_LABELS[r]) + '</option>';
+          }).join('') + '</select></td><td>' + (admin ? '<span class="muted small">All</span>' : deptChips(u.departments, 'data-act="udept" data-id="' + u.id + '"')) + '</td>' +
+          '<td class="small muted">' + esc(u.lastLoginAt ? fmtTime(u.lastLoginAt) : 'Never') + '</td>' +
+          '<td class="row"><button class="btn sm" data-act="ureset" data-id="' + u.id + '">Reset password</button>' +
+          '<button class="btn sm' + (u.active ? ' danger' : '') + '" data-act="uactive" data-id="' + u.id + '">' + (u.active ? 'Deactivate' : 'Activate') + '</button></td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+  function updateUser(id, patch) {
+    return api('PUT', '/users/' + id, patch).then(function (r) {
+      S.users = S.users.map(function (u) { return u.id === r.user.id ? r.user : u; });
+      render(); toast('Saved');
+    }).catch(function (e) { fail(e); render(); });
+  }
+  function userById(id) { return (S.users || []).filter(function (u) { return u.id === +id; })[0]; }
+  function showLogin(email, pw, title) {
+    var text = 'Action Item Tracker\n' + location.origin + '\nEmail: ' + email + '\nTemporary password: ' + pw + '\nYou will be asked to set your own password at first login.';
+    openModal('<h2>' + esc(title) + '</h2><p>Share these details privately. The password will not be shown again.</p><pre class="msg">' + esc(text) + '</pre>' +
+      '<div class="foot"><button class="btn" data-act="copylogin">Copy</button><button class="btn primary" data-act="close">Done</button></div>');
+    S._login = text;
+  }
+  function openAddUser() {
+    openModal('<form data-form="adduser"><h2>Add user</h2><div class="grid2">' +
+      '<label class="f"><span>Name (match the DRI name for reminder emails)</span><input type="text" name="name" required maxlength="200"></label>' +
+      '<label class="f"><span>Email</span><input type="email" name="email" required></label></div>' +
+      '<label class="f"><span>Role</span><select name="role">' + C.ROLES.map(function (r) {
+        return '<option value="' + r + '"' + (r === 'edit' ? ' selected' : '') + '>' + esc(C.ROLE_LABELS[r]) + '</option>';
+      }).join('') + '</select></label><div class="f"><span class="small muted">Departments</span><div>' + deptChips([], 'data-act="chip"') + '</div></div>' +
+      '<div class="err"></div><div class="foot"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Create user</button></div></form>');
+  }
+  function saveNewUser(form) {
+    var depts = $$('.chip.on', form).map(function (c) { return c.getAttribute('data-dept'); });
+    var body = { name: form.name.value, email: form.email.value, role: form.role.value, departments: depts };
+    api('POST', '/users', body).then(function (r) {
+      showLogin(body.email.trim().toLowerCase(), r.tempPassword, 'User created');
+      S.users = null; loadUsers();
+    }).catch(function (e) { $('.err', form).textContent = e.message; });
+  }
+
+  /* ================= events ================= */
+  var ACT = {
+    overlay: function (el, e) { if (e.target === el) closeModal(); },
+    close: closeModal,
+    logout: function () { api('POST', '/auth/logout').catch(function () {}).then(function () { S.user = null; S.users = null; S.draft = null; renderLogin(); }); },
+    chpw: function () { renderChangePassword(false); },
+    nav: function (el) { S.view = el.getAttribute('data-v'); S.sel = {}; render(); window.scrollTo(0, 0); },
+    gobucket: function (el) { S.f = { q: '', status: '', dri: '', bucket: el.getAttribute('data-b') || 'open', dept: '' }; S.view = 'items'; render(); },
+    godri: function (el) { S.f = { q: '', status: '', dri: C.personKey(el.getAttribute('data-name')), bucket: 'open', dept: '' }; S.view = 'items'; render(); },
+    open: function (el) { openItem(el.getAttribute('data-id')); },
+    new: function () { openEditor(null); },
+    status: function (el) { openStatus(el.getAttribute('data-id')); },
+    sort: function (el) {
+      var k = el.getAttribute('data-k');
+      S.sort = { key: k, dir: S.sort.key === k ? -S.sort.dir : 1 };
+      render();
+    },
+    clearf: function () { S.f = { q: '', status: '', dri: '', bucket: '', dept: '' }; render(); },
+    csv: function () {
+      var ids = Object.keys(S.sel);
+      var list = ids.length ? sorted(filtered()).filter(function (i) { return S.sel[i.id]; }) : sorted(filtered());
+      copyText(csvFor(list));
+    },
+    selnone: function () { S.sel = {}; render(); },
+    bulkdel: function () {
+      var ids = Object.keys(S.sel);
+      if (!confirm('Delete ' + ids.length + ' item(s)? This cannot be undone.')) return;
+      api('POST', '/items/bulk-delete', { ids: ids }).then(function (r) { S.sel = {}; toast(r.deleted + ' deleted'); return refresh(); }).catch(fail);
+    },
+    delitem: function (el) {
+      if (!confirm('Delete this item? This cannot be undone.')) return;
+      api('DELETE', '/items/' + el.getAttribute('data-id')).then(function () { closeModal(); toast('Deleted'); return refresh(); }).catch(fail);
+    },
+    sendall: function () { sendReminders(null); },
+    sendone: function (el) { sendReminders([el.getAttribute('data-name')]); },
+    copymsg: function (el) {
+      var r = C.buildReminders(S.items, S.cfg, S.today).filter(function (x) { return x.name === el.getAttribute('data-name'); })[0];
+      if (r) { var m = C.reminderText(r, S.cfg, S.today, location.origin); copyText(m.subject + '\n\n' + m.body); }
+    },
+    editcontact: function (el, e) { e.preventDefault(); openContact(el.getAttribute('data-name')); },
+    delcontact: function (el) {
+      if (!confirm('Remove this contact?')) return;
+      api('DELETE', '/people/' + encodeURIComponent(el.getAttribute('data-key'))).then(refresh).catch(fail);
+    },
+    template: function () { copyText(TEMPLATE); },
+    readpaste: function () { var t = $('#paste').value; if (!t.trim()) return toast('Paste some rows first'); readPaste(t); },
+    upreset: function () { S.up = null; render(); },
+    doupload: doUpload,
+    setreset: function () { S.draft = null; render(); },
+    setsave: saveSetup,
+    setadd: function (el) {
+      var kind = el.getAttribute('data-kind'), inp = $('#add_' + kind), v = inp.value.trim();
+      if (!v) return;
+      S.draft[kind].push({ orig: null, name: v });
+      render();
+    },
+    setdel: function (el) {
+      var kind = el.getAttribute('data-kind'), i = +el.getAttribute('data-i');
+      var x = S.draft[kind][i];
+      if (kind === 'depts' && x.orig && S.items.some(function (it) { return it.dept === x.orig; })) {
+        return toast('"' + x.orig + '" still has tasks. Move or delete them first.');
+      }
+      if (kind === 'statuses' && S.draft.statuses.length === 1) return toast('Keep at least one status');
+      if (kind === 'statuses' && x.orig && !confirm('Items with status "' + x.orig + '" will move to the first status. Continue?')) return;
+      S.draft[kind].splice(i, 1);
+      render();
+    },
+    setmove: function (el) {
+      var arr = S.draft[el.getAttribute('data-kind')], i = +el.getAttribute('data-i'), j = i + (+el.getAttribute('data-d'));
+      if (j < 0 || j >= arr.length) return;
+      var t = arr[i]; arr[i] = arr[j]; arr[j] = t; render();
+    },
+    fmove: function (el) {
+      var arr = S.draft.allFields, i = +el.getAttribute('data-i'), j = i + (+el.getAttribute('data-d'));
+      if (j < 0 || j >= arr.length) return;
+      var t = arr[i]; arr[i] = arr[j]; arr[j] = t; render();
+    },
+    fdel: function (el) {
+      var f = S.draft.allFields[+el.getAttribute('data-i')];
+      if (!confirm('Delete the field "' + f.label + '"? Its values will no longer be shown or saved.')) return;
+      S.draft.allFields.splice(+el.getAttribute('data-i'), 1); render();
+    },
+    fadd: function () {
+      var label = $('#nf_label').value.trim(), type = $('#nf_type').value;
+      if (!label) return toast('Enter a label');
+      if (S.draft.allFields.length >= 40) return toast('At most 40 fields');
+      var taken = {}; S.draft.allFields.forEach(function (f) { taken[f.key] = 1; });
+      var f = { key: slugKey(label, taken), label: label, type: type };
+      if (type === 'select') f.options = [];
+      S.draft.allFields.push(f); render();
+    },
+    deldone: function () {
+      if (!confirm('Delete every item marked "' + S.cfg.doneStatus + '"? This cannot be undone.')) return;
+      api('POST', '/items/delete-done').then(function (r) { toast(r.deleted + ' deleted'); return refresh(); }).catch(fail);
+    },
+    delall: function () {
+      var t = prompt('This deletes ALL action items and cannot be undone. Type DELETE to confirm.');
+      if (t !== 'DELETE') return;
+      api('POST', '/items/delete-all', { confirm: 'DELETE' }).then(function (r) { toast(r.deleted + ' deleted'); return refresh(); }).catch(fail);
+    },
+    adduser: openAddUser,
+    chip: function (el) { el.classList.toggle('on'); },
+    udept: function (el) {
+      var u = userById(el.getAttribute('data-id')), d = el.getAttribute('data-dept');
+      var depts = u.departments.indexOf(d) !== -1 ? u.departments.filter(function (x) { return x !== d; }) : u.departments.concat([d]);
+      updateUser(u.id, { departments: depts });
+    },
+    ureset: function (el) {
+      var u = userById(el.getAttribute('data-id'));
+      if (!confirm('Reset the password for ' + u.name + '? They will be logged out.')) return;
+      api('POST', '/users/' + u.id + '/reset-password').then(function (r) { showLogin(u.email, r.tempPassword, 'Password reset'); loadUsers(); }).catch(fail);
+    },
+    uactive: function (el) {
+      var u = userById(el.getAttribute('data-id'));
+      if (u.active && !confirm('Deactivate ' + u.name + '? They will be logged out and cannot log in.')) return;
+      updateUser(u.id, { active: !u.active });
+    },
+    copylogin: function () { copyText(S._login || ''); }
+  };
+
+  var ON = {
+    filter: function (el) { S.f[el.getAttribute('data-k')] = el.value; render(); },
+    group: function (el) { S.group = el.value; render(); },
+    sel: function (el) { if (el.checked) S.sel[el.getAttribute('data-id')] = 1; else delete S.sel[el.getAttribute('data-id')]; render(); },
+    selall: function (el) {
+      filtered().forEach(function (it) {
+        if (!C.canEditDept(S.user, it.dept)) return;
+        if (el.checked) S.sel[it.id] = 1; else delete S.sel[it.id];
+      });
+      render();
+    },
+    bulkstatus: function (el) {
+      if (!el.value) return;
+      api('POST', '/items/bulk-update', { ids: Object.keys(S.sel), status: el.value })
+        .then(function (r) { toast(r.updated + ' updated'); return refresh(); }).catch(fail);
+    },
+    bulkdept: function (el) {
+      if (!el.value) return;
+      api('POST', '/items/bulk-update', { ids: Object.keys(S.sel), dept: el.value })
+        .then(function (r) { toast(r.updated + ' moved'); S.sel = {}; return refresh(); }).catch(fail);
+    },
+    wc: function (el) {
+      var n = C.countWords(el.value), out = $('[data-wc]', el.closest('form'));
+      if (out) { out.textContent = n; out.parentNode.classList.toggle('err', n > 500); }
+    },
+    file: function (el) { if (el.files[0]) readFile(el.files[0]); },
+    map: function (el) { var h = S.up.headers[+el.getAttribute('data-i')]; S.up.map[h] = el.value; render(); },
+    fallback: function (el) { S.up.fallback = el.value; render(); },
+    setname: function (el) { S.draft[el.getAttribute('data-kind')][+el.getAttribute('data-i')].name = el.value; },
+    donestatus: function (el) { S.draft.doneStatus = el.value; },
+    flabel: function (el) { S.draft.allFields[+el.getAttribute('data-i')].label = el.value; },
+    ftype: function (el) {
+      var f = S.draft.allFields[+el.getAttribute('data-i')];
+      f.type = el.value;
+      if (f.type === 'select' && !f.options) f.options = [];
+      if (f.type !== 'select') delete f.options;
+      render();
+    },
+    fopts: function (el) {
+      S.draft.allFields[+el.getAttribute('data-i')].options = el.value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    },
+    fhide: function (el) { S.draft.allFields[+el.getAttribute('data-i')].hidden = el.checked; },
+    soondays: function (el) { S.draft.soonDays = parseInt(el.value, 10) || 0; },
+    sender: function (el) { S.draft.sender = el.value; },
+    inclater: function (el) { S.draft.includeLater = el.checked; },
+    urole: function (el) {
+      var u = userById(el.getAttribute('data-id')), role = el.value;
+      var patch = { role: role };
+      if (role === 'edit_plus' && !u.departments.length) {
+        patch.departments = S.cfg.departments.slice(0, 1);
+        toast('Edit plus needs a department: added ' + patch.departments[0] + '. Adjust the chips as needed.');
+      }
+      updateUser(u.id, patch);
+    }
+  };
+
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-act]');
+    if (!el || !ACT[el.getAttribute('data-act')]) return;
+    if (el.tagName === 'A' && el.getAttribute('data-act') !== 'editcontact') return;
+    // stat/list rows inside buttons etc.
+    ACT[el.getAttribute('data-act')](el, e);
+  });
+  document.addEventListener('change', function (e) {
+    var el = e.target.closest('[data-on-change]');
+    if (el && ON[el.getAttribute('data-on-change')]) ON[el.getAttribute('data-on-change')](el, e);
+  });
+  document.addEventListener('input', function (e) {
+    var el = e.target.closest('[data-on-input]');
+    if (el && ON[el.getAttribute('data-on-input')]) ON[el.getAttribute('data-on-input')](el, e);
+  });
+  document.addEventListener('submit', function (e) {
+    var form = e.target.closest('[data-form]');
+    if (!form) return;
+    e.preventDefault();
+    FORMS[form.getAttribute('data-form')](form);
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && modalOpen()) closeModal(); });
+
+  // Board drag and drop
+  var dragId = null;
+  document.addEventListener('dragstart', function (e) {
+    var card = e.target.closest && e.target.closest('.kcard');
+    if (!card) return;
+    dragId = card.getAttribute('data-id');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', dragId); } catch (x) { /* ignore */ }
+  });
+  document.addEventListener('dragover', function (e) {
+    var col = e.target.closest && e.target.closest('[data-drop]');
+    if (!col || !dragId) return;
+    e.preventDefault();
+    $$('.col.drop').forEach(function (c) { if (c !== col) c.classList.remove('drop'); });
+    col.classList.add('drop');
+  });
+  document.addEventListener('drop', function (e) {
+    var col = e.target.closest && e.target.closest('[data-drop]');
+    $$('.col.drop').forEach(function (c) { c.classList.remove('drop'); });
+    if (!col || !dragId) return;
+    e.preventDefault();
+    var id = dragId, status = col.getAttribute('data-drop'), it = itemById(id);
+    dragId = null;
+    if (!it || it.v.status === status) return;
+    if (!C.canSetStatus(S.user, it.dept, status)) return toast('You can only mark items ' + C.EDIT_STATUSES.join(' or '));
+    if (S.user.role === 'edit') return openStatus(id, status); // Edit users add a note
+    api('PATCH', '/items/' + id + '/status', { status: status, note: '' }).then(function () { toast('Moved to ' + status); return refresh(); }).catch(fail);
+  });
+  document.addEventListener('dragend', function () { dragId = null; $$('.col.drop').forEach(function (c) { c.classList.remove('drop'); }); });
+
+  // Pick up changes from other users every 30 s when idle.
+  setInterval(function () {
+    if (!S.user || S.user.mustChangePassword || document.visibilityState !== 'visible' || modalOpen()) return;
+    if (['upload', 'setup', 'users'].indexOf(S.view) !== -1) return;
+    var a = document.activeElement;
+    if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+    loadData().then(render).catch(function () { /* stay quiet */ });
+  }, 30000);
+
+  boot();
+})();
