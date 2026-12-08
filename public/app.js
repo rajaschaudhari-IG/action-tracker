@@ -46,7 +46,7 @@
   function dueTag(it) {
     var b = bucketOf(it), txt;
     if (b === 'done') txt = 'Done';
-    else if (b === 'ongoing') txt = 'Ongoing';
+    else if (b === 'ongoing') txt = 'On hold';
     else if (b === 'nodate') txt = 'No date';
     else {
       var d = C.diffDays(it.v.due, S.today);
@@ -78,6 +78,12 @@
   };
   function icon(name) {
     return '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
+  }
+  // App mark: a green tile with a yellow tick.
+  function logo() {
+    return '<svg class="logo" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<rect x="1" y="1" width="22" height="22" rx="6" fill="#1a7f4b"/>' +
+      '<path d="m6.5 12.5 3.5 3.5 7.5-8" fill="none" stroke="#f2c230" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
   function lastNote(it) {
     var n = (it.notes || []).filter(function (x) { return x.text; })[0];
@@ -181,7 +187,7 @@
   function renderLogin(msg) {
     $('#app').innerHTML =
       '<form class="card login" data-form="login">' +
-      '<div class="brand">' + icon('mark') + 'Action Item Tracker</div>' +
+      '<div class="brand">' + logo() + 'Action Item Tracker</div>' +
       '<h1>Log in</h1><p class="muted">Action items from every department meeting, with a DRI and a date</p>' +
       '<label class="f"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>' +
       '<label class="f"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>' +
@@ -254,7 +260,7 @@
       upload: viewUpload, setup: viewSetup, users: viewUsers })[S.view]();
 
     $('#app').innerHTML =
-      '<div class="shell"><nav class="side" aria-label="Main"><div class="brand">' + icon('mark') + 'Action Item Tracker</div>' +
+      '<div class="shell"><nav class="side" aria-label="Main"><div class="brand">' + logo() + 'Action Item Tracker</div>' +
       '<div class="navlist">' + vs.map(function (x) {
         return '<button class="nav' + (x[0] === S.view ? ' on' : '') + '" data-act="nav" data-v="' + x[0] + '"' +
           (x[0] === S.view ? ' aria-current="page"' : '') + '>' + icon(x[0]) + '<span>' + esc(x[1]) + '</span></button>';
@@ -273,21 +279,6 @@
   }
 
   /* ================= overview ================= */
-  // Items inside the shared filters only (department, review date range, City, Business).
-  function sliced() {
-    var f = S.f;
-    return S.items.filter(function (it) {
-      if (f.dept && it.dept !== f.dept) return false;
-      if (f.from && !(it.v.created >= f.from)) return false;
-      if (f.to && !(it.v.created <= f.to)) return false;
-      for (var k in f.fx) if (f.fx[k] && String(it.v[k] || '').trim() !== f.fx[k]) return false;
-      return true;
-    });
-  }
-  function sliceActive() {
-    var f = S.f;
-    return !!(f.dept || f.from || f.to || Object.keys(f.fx).some(function (k) { return f.fx[k]; }));
-  }
   // Counts per person (by 'dri' or 'central') and status. Items with several people count once for each.
   function tally(items, by) {
     var rows = {}, tot = { n: {}, overdue: 0, total: 0, open: 0 };
@@ -379,7 +370,7 @@
     var counts = { overdue: 0, today: 0, soon: 0, open: 0, closed7: 0, notPicked: 0 };
     var first = statusOptions()[0];
     var weekAgo = C.addDays(S.today, -7);
-    var byDept = {}, byDri = {}, attention = [], items = sliced();
+    var byDept = {}, byDri = {}, attention = [], items = filtered();
     visibleDeptList().forEach(function (d) { if (!S.f.dept || d === S.f.dept) byDept[d] = { total: 0, done: 0, overdue: 0 }; });
     items.forEach(function (it) {
       var b = bucketOf(it);
@@ -409,7 +400,7 @@
     }
     var maxDri = topDri.length ? topDri[0].n : 1;
     return '<div class="head"><h1>Overview</h1><span class="meta">' + esc(C.fmtLong(S.today)) + '</span></div>' +
-      '<div class="filters">' + sharedFilters() + (sliceActive() ? '<button class="btn" data-act="clearf">Clear</button>' : '') + '</div>' +
+      filterBar('') +
       '<div class="stats">' + stat(counts.open, 'Open', 'open') +
       '<button class="stat" data-act="gostatus" data-s="' + esc(first) + '"><span class="lbl"><i class="dot dot-notpicked"></i>Not picked up</span><b>' + counts.notPicked + '</b></button>' +
       stat(counts.overdue, 'Overdue', 'overdue') +
@@ -451,10 +442,10 @@
     }
     var html = '<div class="head"><h1>Tracker</h1><span class="muted">Items per person and status</span><span class="sp"></span>' +
       '<div class="seg" role="group" aria-label="Count by">' + seg('dri', 'DRI') + seg('central', 'Central team DRI') + '</div></div>' +
-      '<div class="filters">' + sharedFilters() + (sliceActive() ? '<button class="btn" data-act="clearf">Clear</button>' : '') + '</div>';
+      filterBar('');
     var any = false;
     groups.forEach(function (g) {
-      var rows = {}, items = sliced().filter(function (it) { return !g || it.dept === g; });
+      var rows = {}, items = filtered().filter(function (it) { return !g || it.dept === g; });
       if (!items.length) return;
       any = true;
       var tot = { n: {}, overdue: 0, total: 0 };
@@ -500,15 +491,16 @@
   }
 
   /* ================= filters ================= */
+  // from / to: review date range. dueFrom / dueTo: ETA range. fx: dropdown fields (City, Business).
   function blankF(over) {
-    var f = { q: '', status: '', dri: '', central: '', bucket: '', dept: '', from: '', to: '', fx: {} };
+    var f = { q: '', status: '', dri: '', central: '', bucket: '', dept: '', from: '', to: '', dueFrom: '', dueTo: '', fx: {} };
     Object.keys(over || {}).forEach(function (k) { f[k] = over[k]; });
     return f;
   }
-  // Like blankF, but keeps the department, date range, City and Business already chosen,
-  // so drilling in from the Overview stays inside the same slice.
+  // Keeps the filters already chosen, so drilling in from the Overview stays inside the same slice.
   function narrow(over) {
-    var f = blankF({ dept: S.f.dept, from: S.f.from, to: S.f.to, fx: C.clone(S.f.fx) });
+    var f = blankF({ dept: S.f.dept, from: S.f.from, to: S.f.to, dueFrom: S.f.dueFrom, dueTo: S.f.dueTo,
+      dri: S.f.dri, central: S.f.central, status: S.f.status, fx: C.clone(S.f.fx) });
     Object.keys(over).forEach(function (k) { if (k !== 'dept' || over.dept) f[k] = over[k]; });
     return f;
   }
@@ -528,23 +520,53 @@
   }
   function anyFilter() {
     var f = S.f;
-    return !!(f.q || f.status || f.dri || f.central || f.bucket || f.dept || f.from || f.to ||
+    return !!(f.q || f.status || f.dri || f.central || f.bucket || f.dept || f.from || f.to || f.dueFrom || f.dueTo ||
       Object.keys(f.fx).some(function (k) { return f.fx[k]; }));
   }
-  // Department, review date range, City, Business: shared by the Overview and All items.
-  function sharedFilters() {
-    function opt(val, label, cur) { return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc(label) + '</option>'; }
-    var cf = fieldOf('created');
-    return (visibleDeptList().length > 1 ? '<select data-on-change="filter" data-k="dept" aria-label="Department">' + opt('', 'All departments', S.f.dept) +
-        visibleDeptList().map(function (d) { return opt(d, d, S.f.dept); }).join('') + '</select>' : '') +
+  function optTag(val, label, cur) { return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+  // Everyone named in a person field, for the DRI and Central team DRI filters.
+  function namesFor(key) {
+    var seen = {}, out = [];
+    S.items.forEach(function (it) {
+      C.splitDRIs(it.v[key]).forEach(function (n) { var k = C.personKey(n); if (k && !seen[k]) { seen[k] = 1; out.push(n); } });
+    });
+    return out.sort(function (a, b) { return a.localeCompare(b); });
+  }
+  function personFilter(key) {
+    var f = fieldOf(key);
+    if (!f || f.hidden) return '';
+    var names = namesFor(key);
+    if (S.f[key] && !names.some(function (n) { return C.personKey(n) === S.f[key]; })) names.push(S.f[key]);
+    return '<select data-on-change="filter" data-k="' + key + '" aria-label="' + esc(f.label) + '">' + optTag('', 'All ' + f.label, S.f[key]) +
+      names.map(function (n) { return optTag(C.personKey(n), n, S.f[key]); }).join('') + '</select>';
+  }
+  function dateRange(key, fromK, toK) {
+    var f = fieldOf(key);
+    if (!f || f.hidden) return '';
+    return '<span class="drange"><span>' + esc(f.label) + '</span>' +
+      '<input type="date" id="f_' + fromK + '" value="' + esc(S.f[fromK]) + '" data-on-change="filter" data-k="' + fromK + '" aria-label="' + esc(f.label) + ' from">' +
+      '<span>to</span><input type="date" id="f_' + toK + '" value="' + esc(S.f[toK]) + '" data-on-change="filter" data-k="' + toK + '" aria-label="' + esc(f.label) + ' to"></span>';
+  }
+  // The same filters on every page: Department, City, Business, DRI, Central team DRI, Status,
+  // Review date range and ETA range. `extra` adds page-specific controls in front.
+  function filterBar(extra) {
+    var depts = visibleDeptList();
+    var html = (extra || '') +
+      (depts.length > 1 ? '<select data-on-change="filter" data-k="dept" aria-label="Department">' + optTag('', 'All departments', S.f.dept) +
+        depts.map(function (d) { return optTag(d, d, S.f.dept); }).join('') + '</select>' : '') +
       facetFields().map(function (f) {
         var cur = S.f.fx[f.key] || '';
-        return '<select data-on-change="facet" data-k="' + esc(f.key) + '" aria-label="' + esc(f.label) + '">' + opt('', 'All ' + f.label.toLowerCase(), cur) +
-          facetValues(f).map(function (v) { return opt(v, v, cur); }).join('') + '</select>';
+        return '<select data-on-change="facet" data-k="' + esc(f.key) + '" aria-label="' + esc(f.label) + '">' + optTag('', 'All ' + f.label.toLowerCase(), cur) +
+          facetValues(f).map(function (v) { return optTag(v, v, cur); }).join('') + '</select>';
       }).join('') +
-      '<span class="drange"><span>' + esc(cf ? cf.label : 'Created') + '</span>' +
-      '<input type="date" id="f_from" value="' + esc(S.f.from) + '" data-on-change="filter" data-k="from" aria-label="From">' +
-      '<span>to</span><input type="date" id="f_to" value="' + esc(S.f.to) + '" data-on-change="filter" data-k="to" aria-label="To"></span>';
+      personFilter('dri') + personFilter('central') +
+      '<select data-on-change="filter" data-k="status" aria-label="Status">' + optTag('', 'All statuses', S.f.status) +
+      statusOptions().map(function (s) { return optTag(s, s, S.f.status); }).join('') + '</select>' +
+      dateRange('created', 'from', 'to') + dateRange('due', 'dueFrom', 'dueTo');
+    if (S.f.bucket && S.view !== 'items') html += '<span class="chip on">' + esc(S.f.bucket === 'open' ? 'All open' : C.BUCKET_LABELS[S.f.bucket]) + '</span>';
+    if (S.f.q && S.view !== 'items') html += '<span class="chip on">Search: ' + esc(S.f.q) + '</span>';
+    if (anyFilter()) html += '<button class="btn" data-act="clearf">Clear</button>';
+    return '<div class="filters">' + html + '</div>';
   }
 
   /* ================= all items ================= */
@@ -554,6 +576,8 @@
       if (f.dept && it.dept !== f.dept) return false;
       if (f.from && !(it.v.created >= f.from)) return false;
       if (f.to && !(it.v.created <= f.to)) return false;
+      if (f.dueFrom && !(it.v.due >= f.dueFrom)) return false;
+      if (f.dueTo && !(it.v.due <= f.dueTo)) return false;
       for (var k in f.fx) if (f.fx[k] && String(it.v[k] || '').trim() !== f.fx[k]) return false;
       if (f.status && it.v.status !== f.status) return false;
       if (f.bucket) {
@@ -603,7 +627,6 @@
     var u = S.user, list = sorted(filtered()), canBulk = C.canEditAny(u);
     var fields = shownFields();
     var selIds = Object.keys(S.sel);
-    var driOpts = knownNames();
     var groupable = [['', 'No grouping'], ['dept', 'Department'], ['bucket', 'Due bucket']].concat(
       S.cfg.fields.filter(function (f) { return ['select', 'person', 'tags', 'date'].indexOf(f.type) !== -1; })
         .map(function (f) { return [f.key, f.label]; }));
@@ -612,17 +635,10 @@
     var html = '<div class="head"><h1>All items</h1><span class="muted">' + list.length + ' of ' + S.items.length + '</span><span class="sp"></span>' +
       (canBulk ? '<button class="btn primary" data-act="new">' + icon('plus') + 'Add item</button>' : '') +
       '<button class="btn" data-act="csv">' + icon('copy') + 'Copy as CSV</button></div>' +
-      '<div class="filters"><input type="search" id="q" placeholder="Search" value="' + esc(S.f.q) + '" data-on-input="filter" data-k="q">' +
-      '<select data-on-change="filter" data-k="status">' + opt('', 'All statuses', S.f.status) +
-      statusOptions().map(function (s) { return opt(s, s, S.f.status); }).join('') + '</select>' +
-      '<select data-on-change="filter" data-k="dri">' + opt('', 'All DRIs', S.f.dri) +
-      driOpts.map(function (n) { return opt(C.personKey(n), n, S.f.dri); }).join('') + '</select>' +
-      '<select data-on-change="filter" data-k="bucket">' + opt('', 'Any due date', S.f.bucket) + opt('open', 'All open', S.f.bucket) +
-      C.BUCKETS.map(function (b) { return opt(b, C.BUCKET_LABELS[b], S.f.bucket); }).join('') + '</select>' +
-      sharedFilters() +
-      '<select data-on-change="group">' + groupable.map(function (g) { return opt(g[0], g[0] ? 'Group: ' + g[1] : g[1], S.group); }).join('') + '</select>' +
-      (S.f.central ? '<span class="chip on">Central team DRI: ' + esc((knownNames().filter(function (n) { return C.personKey(n) === S.f.central; })[0]) || S.f.central) + '</span>' : '') +
-      (anyFilter() ? '<button class="btn" data-act="clearf">Clear</button>' : '') + '</div>';
+      filterBar('<input type="search" id="q" placeholder="Search" value="' + esc(S.f.q) + '" data-on-input="filter" data-k="q">' +
+        '<select data-on-change="filter" data-k="bucket" aria-label="Due">' + opt('', 'Any due state', S.f.bucket) + opt('open', 'All open', S.f.bucket) +
+        C.BUCKETS.map(function (b) { return opt(b, C.BUCKET_LABELS[b], S.f.bucket); }).join('') + '</select>' +
+        '<select data-on-change="group" aria-label="Group">' + groupable.map(function (g) { return opt(g[0], g[0] ? 'Group: ' + g[1] : g[1], S.group); }).join('') + '</select>');
 
     if (canBulk && selIds.length) {
       html += '<div class="bulkbar"><b>' + selIds.length + ' selected</b>' +
@@ -694,7 +710,7 @@
   function viewBoard() {
     var list = filtered();
     var html = '<div class="head"><h1>Board</h1><span class="muted">Drag a card to change its status</span><span class="sp"></span>' +
-      (C.canEditAny(S.user) ? '<button class="btn primary" data-act="new">' + icon('plus') + 'Add item</button>' : '') + '</div><div class="board">';
+      (C.canEditAny(S.user) ? '<button class="btn primary" data-act="new">' + icon('plus') + 'Add item</button>' : '') + '</div>' + filterBar('') + '<div class="board">';
     statusOptions().forEach(function (s) {
       var col = list.filter(function (it) { return it.v.status === s; })
         .sort(function (a, b) { return (a.v.due || '9999').localeCompare(b.v.due || '9999'); });
@@ -717,7 +733,7 @@
       return '<button class="' + (by === val ? 'on' : '') + '" data-act="setby" data-by="' + val + '" aria-pressed="' + (by === val) + '">' + label + '</button>';
     }
     var html = '<div class="head"><h1>By DRI</h1><span class="muted">' + list.length + ' people with open items</span><span class="sp"></span>' +
-      '<div class="seg" role="group" aria-label="Group by">' + seg('dri', 'DRI') + seg('central', 'Central team DRI') + '</div></div>';
+      '<div class="seg" role="group" aria-label="Group by">' + seg('dri', 'DRI') + seg('central', 'Central team DRI') + '</div></div>' + filterBar('');
     if (!list.length) return html + '<div class="card empty">No open items.</div>';
     return html + '<div class="cards">' + list.map(function (r) {
       var all = r.overdue.concat(r.today, r.soon, r.later, r.nodate, r.ongoing);
@@ -733,24 +749,27 @@
 
   /* ================= item editor ================= */
   function fieldInput(f, val) {
-    var name = 'v_' + f.key, v = val == null ? '' : val;
+    var name = 'v_' + f.key, v = val == null ? '' : val, req = f.required ? ' required' : '';
     switch (f.type) {
-      case 'longtext': return '<textarea name="' + name + '" rows="3">' + esc(v) + '</textarea>';
-      case 'date': return '<input type="date" name="' + name + '" value="' + esc(v) + '">';
-      case 'number': return '<input type="number" step="any" name="' + name + '" value="' + esc(v) + '">';
+      case 'longtext': return '<textarea name="' + name + '" rows="3"' + req + '>' + esc(v) + '</textarea>';
+      case 'date': return '<input type="date" name="' + name + '" value="' + esc(v) + '"' + req + '>';
+      case 'number': return '<input type="number" step="any" name="' + name + '" value="' + esc(v) + '"' + req + '>';
       case 'select':
-        return '<select name="' + name + '">' + (f.key === 'status' ? '' : '<option value=""></option>') +
-          f.options.map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select>';
-      case 'tags': return '<input type="text" name="' + name + '" value="' + esc(Array.isArray(v) ? v.join(', ') : v) + '" placeholder="comma, separated" list="dl_' + f.key + '">' +
+        // Keep a value whose option was since removed, so editing doesn't silently drop it.
+        var opts = f.options.slice();
+        if (v && opts.indexOf(v) === -1 && f.key !== 'status') opts.unshift(v);
+        return '<select name="' + name + '"' + req + '>' + (f.key === 'status' ? '' : '<option value="">' + (f.required ? 'Choose…' : '') + '</option>') +
+          opts.map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select>';
+      case 'tags': return '<input type="text" name="' + name + '" value="' + esc(Array.isArray(v) ? v.join(', ') : v) + '" placeholder="comma, separated" list="dl_' + f.key + '"' + req + '>' +
         '<datalist id="dl_' + f.key + '">' + uniq([].concat.apply([], S.items.map(function (i) { return i.v[f.key] || []; }))).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist>';
-      case 'person': return '<input type="text" name="' + name + '" value="' + esc(v) + '" list="dl_people" placeholder="Name (separate several with commas)">';
-      default: return '<input type="text" name="' + name + '" value="' + esc(v) + '"' + (f.key === 'topic' ? ' required maxlength="1000"' : ' maxlength="500"') + '>';
+      case 'person': return '<input type="text" name="' + name + '" value="' + esc(v) + '" list="dl_people" placeholder="Name (separate several with commas)"' + req + '>';
+      default: return '<input type="text" name="' + name + '" value="' + esc(v) + '"' + (f.key === 'topic' ? ' required maxlength="1000"' : ' maxlength="500"' + req) + '>';
     }
   }
   function history(it) {
     if (!it || !(it.notes || []).length) return '';
     return '<h3>Updates</h3><div class="hist">' + it.notes.map(function (n) {
-      return '<div><b>' + esc(n.byName || 'Someone') + '</b> <span class="muted small">' + esc(fmtTime(n.at)) + '</span>' +
+      return '<div><b>' + esc(n.byName || 'Someone') + '</b> <span class="muted small">' + esc(fmtTime(n.at)) + (n.via === 'email' ? ' · email reply' : '') + '</span>' +
         (n.status ? ' → <span class="badge">' + esc(n.status) + '</span>' : '') + (n.text ? '<br>' + esc(n.text) : '') + '</div>';
     }).join('') + '</div>';
   }
@@ -775,15 +794,23 @@
   function openEditor(it) {
     var depts = editableDepts();
     if (!depts.length) return toast('You have no departments you can edit');
-    var v = it ? it.v : { created: S.today, status: statusOptions()[0] };
+    var etaDays = S.cfg.defaultEtaDays == null ? 7 : S.cfg.defaultEtaDays;
+    // A new task starts with today's review date and an ETA a week out (Setup → Default ETA).
+    var v = it ? it.v : { created: S.today, status: statusOptions()[0], due: etaDays > 0 ? C.addDays(S.today, etaDays) : '' };
     var dept = it ? it.dept : (S.f.dept && depts.indexOf(S.f.dept) !== -1 ? S.f.dept : depts[0]);
     var fields = S.cfg.fields.filter(function (f) { return !f.hidden || f.key === 'topic'; });
+    function label(f) { return esc(f.label) + (f.required ? ' <i class="req" aria-hidden="true">*</i>' : ''); }
     openModal('<form data-form="item" data-id="' + (it ? it.id : '') + '"><h2>' + (it ? 'Edit item' : 'New action item') + '</h2>' +
-      '<div class="fgrid"><label class="f"><span>Department</span><select name="dept">' + depts.map(function (d) {
+      '<div class="fgrid"><label class="f"><span>Department <i class="req" aria-hidden="true">*</i></span><select name="dept">' + depts.map(function (d) {
         return '<option' + (d === dept ? ' selected' : '') + '>' + esc(d) + '</option>';
       }).join('') + '</select></label>' +
       fields.map(function (f) {
-        return '<label class="f' + (f.key === 'topic' ? ' full first' : f.type === 'longtext' ? ' full' : '') + '"><span>' + esc(f.label) + '</span>' + fieldInput(f, v[f.key]) + '</label>';
+        var cls = 'f' + (f.key === 'topic' ? ' full first' : f.type === 'longtext' ? ' full' : '');
+        // Assigned by is set by the server: whoever adds the task.
+        if (f.key === 'f_assigned') {
+          return '<div class="' + cls + '"><span>' + esc(f.label) + '</span><div class="fixed">' + esc(it ? (v.f_assigned || 'Not recorded') : S.user.name) + '</div></div>';
+        }
+        return '<label class="' + cls + '"><span>' + label(f) + '</span>' + fieldInput(f, v[f.key]) + '</label>';
       }).join('') + '</div>' +
       '<datalist id="dl_people">' + knownNames().map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
       noteBox(false) + '<div class="err"></div>' + history(it) +
@@ -841,6 +868,19 @@
   }
 
   /* ================= reminders ================= */
+  // The current schedule in words, from Setup.
+  function reminderSummary() {
+    var c = S.cfg, rules = c.taskMails || [], dg = c.digest || { on: false, days: [] };
+    var hour = hourLabel(c.mailHour == null ? 9 : c.mailHour);
+    var digest = dg.on && dg.days.length
+      ? 'The daily digest goes to each DRI at ' + hour + ' on ' + dg.days.map(function (d) { return DAY_NAMES[d]; }).join(', ') + '.'
+      : 'The daily digest is off.';
+    var task = rules.length
+      ? 'Each task also emails its DRI ' + rules.map(C.mailRuleText).join('; ') + ' (ETA emails from ' + hour + ').'
+      : 'Tasks send no emails of their own.';
+    return '<p class="muted small">' + esc(digest + ' ' + task + ' Replies to task emails become status notes.') +
+      (C.canConfigure(S.user) ? ' <button type="button" class="linkbtn" data-act="nav" data-v="setup">Change the schedule</button>' : '') + '</p>';
+  }
   function viewReminders() {
     var list = C.buildReminders(S.items, S.cfg, S.today).filter(function (r) { return C.reminderHasContent(r, S.cfg); });
     var canSend = C.canSendReminders(S.user) && S.mailEnabled;
@@ -849,7 +889,7 @@
       (lr ? 'Last automatic run: ' + esc(C.fmtLong(lr.date)) + ' · ' + lr.sent + ' sent · ' + lr.skipped + ' without email or failed' : 'No automatic run yet') +
       '</span><span class="sp"></span>' +
       (canSend ? '<button class="btn primary" data-act="sendall">' + icon('send') + 'Email all now</button>' : '') + '</div>' +
-      '<p class="muted small">Each task also gets its own emails to its DRI: about 3 hours after it is added, 3 days before its ETA, and 1 day before its ETA (checked every hour; ETA emails go out from 9 AM).</p>' +
+      reminderSummary() +
       (S.mailEnabled ? '' : '<div class="card section"><b>Email is not set up.</b> <span class="muted">Add SMTP_USER and SMTP_PASS on Render to send emails. You can still use the Email, WhatsApp and Copy buttons.</span></div>');
     html += list.length ? '<div class="cards">' + list.map(function (r) {
       var p = C.matchPerson(r.name, S.people), msg = C.reminderText(r, S.cfg, S.today, appUrl());
@@ -915,6 +955,10 @@
     _email: ['email', 'driemail', 'owneremail', 'emailid', 'mail'],
     _phone: ['phone', 'whatsapp', 'mobile', 'phonenumber', 'contactnumber', 'driphone', 'ownerphone']
   };
+  // Other spellings of the City dropdown's options.
+  var CITY_ALIAS = { bengaluru: 'Bangalore', blr: 'Bangalore', bombay: 'Mumbai', bom: 'Mumbai', newdelhi: 'Delhi',
+    ncr: 'Delhi', delhincr: 'Delhi', gurgaon: 'Delhi', gurugram: 'Delhi', noida: 'Delhi', calcutta: 'Kolkata',
+    madras: 'Chennai', hyd: 'Hyderabad', pan: 'Global', panindia: 'Global', allindia: 'Global', india: 'Global' };
   var SERIAL = ['srno', 'sno', 'sr', 'slno', 'serialno', 'serialnumber', 'no', 'id', 'sn', ''];
   var MONTH_IDX = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 
@@ -956,10 +1000,15 @@
     var exact = opts.filter(function (o) { return norm(o) === n; })[0];
     if (exact) return exact;
     if (['done', 'completed', 'complete', 'closed', 'resolved', 'finished'].indexOf(n) !== -1) return S.cfg.doneStatus;
+    // The sheet's old statuses and common words, mapped onto the tracker's.
+    if (['wip', 'inprogress', 'ongoing', 'started', 'continuoustaskpicked'].indexOf(n) !== -1) {
+      if (has('In Progress')) return has('In Progress');
+      if (has('Picked')) return has('Picked');
+    }
     if (['picked', 'assigned', 'acknowledged'].indexOf(n) !== -1 && has('Picked')) return has('Picked');
-    if (['wip', 'inprogress', 'ongoing', 'started'].indexOf(n) !== -1 && has('In Progress')) return has('In Progress');
-    if (['blocked', 'onhold', 'hold', 'stuck', 'delayed', 'atrisk'].indexOf(n) !== -1 && has('Blocked')) return has('Blocked');
-    if (!n || ['open', 'pending', 'todo', 'new', 'yettostart', 'notstarted'].indexOf(n) !== -1) return opts[0];
+    if (['blocked', 'stuck', 'atrisk', 'delayed'].indexOf(n) !== -1 && has('Blocked')) return has('Blocked');
+    if (['deprioritised', 'deprioritized', 'onhold', 'hold', 'parked', 'paused', 'later'].indexOf(n) !== -1 && has('Deprioritised')) return has('Deprioritised');
+    if (!n || ['open', 'pending', 'todo', 'new', 'yettostart', 'notstarted', 'notpicked', 'continuoustasknotpicked'].indexOf(n) !== -1) return opts[0];
     if (C.isAdminPlus(S.user) && newStatuses) {
       var label = String(raw).trim().slice(0, 60);
       var ex = newStatuses.filter(function (s) { return norm(s) === n; })[0];
@@ -1139,7 +1188,8 @@
         else if (f.type === 'tags') v[f.key] = String(raw).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
         else if (f.key === 'status') v.status = matchStatus(raw, newStatuses);
         else if (f.type === 'select') {
-          var o = (f.options || []).filter(function (x) { return norm(x) === norm(raw); })[0];
+          var want = CITY_ALIAS[norm(raw)] || raw;
+          var o = (f.options || []).filter(function (x) { return norm(x) === norm(want); })[0];
           if (o) v[f.key] = o;
         } else v[f.key] = String(raw).trim();
       });
@@ -1165,7 +1215,7 @@
   }
 
   var TEMPLATE = ['Department', 'Review date', 'City', 'Business', 'Topic', 'DRI', 'Central team DRI', 'ETA (Closure date)', 'Status', 'Status Comments (DRI)', 'Notes'].join('\t') + '\n' +
-    ['Sales', '05-11-2026', 'Pune', 'DIY', 'Share the weekly visit plan', 'Priya Sharma', 'Rahul Mehta', '16-11-2026', 'WIP', 'Draft shared with the team', ''].join('\t');
+    ['Sales', '05-11-2026', 'Pune', 'DIY', 'Share the weekly visit plan', 'Priya Sharma', 'Rahul Mehta', '16-11-2026', 'Picked', 'Draft shared with the team', ''].join('\t');
 
   function viewUpload() {
     var html = '<div class="head"><h1>Bulk upload</h1><span class="sp"></span><button class="btn" data-act="template">Copy template</button></div>';
@@ -1266,7 +1316,12 @@
       fields: c.fields.filter(function (f) { return f.key !== 'status'; }).concat([]),
       statusField: c.fields.filter(function (f) { return f.key === 'status'; })[0],
       order: c.fields.map(function (f) { return f.key; }),
-      doneStatus: c.doneStatus, ongoingStatus: c.ongoingStatus || '', soonDays: c.soonDays, sender: c.sender, includeLater: c.includeLater
+      doneStatus: c.doneStatus, soonDays: c.soonDays, sender: c.sender, includeLater: c.includeLater,
+      quiet: (c.quietStatuses || []).concat(c.ongoingStatus ? [c.ongoingStatus] : []),
+      defaultEtaDays: c.defaultEtaDays == null ? 7 : c.defaultEtaDays,
+      mailHour: c.mailHour == null ? 9 : c.mailHour,
+      digest: c.digest || { on: true, days: [1, 2, 3, 4, 5, 6] },
+      taskMails: (c.taskMails || []).map(function (r) { return { type: r.type, n: r.n }; })
     };
     S.draft.allFields = c.fields; // keeps order, including status
   }
@@ -1287,7 +1342,10 @@
         '<td>' + (f.builtin ? esc(f.type) : '<select data-on-change="ftype" data-i="' + i + '">' + C.FIELD_TYPES.map(function (t) {
           return '<option' + (t === f.type ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select>') + '</td>' +
         '<td>' + (f.type === 'select' ? '<input type="text" value="' + esc((f.options || []).join(', ')) + '" data-on-input="fopts" data-i="' + i + '" placeholder="Option 1, Option 2">' : '') + '</td>' +
-        '<td>' + (f.key === 'topic' ? '' : '<label class="small"><input type="checkbox" data-on-change="fhide" data-i="' + i + '"' + (f.hidden ? ' checked' : '') + '> Hidden</label>') + '</td>' +
+        '<td class="row">' + (f.key === 'topic' ? '<span class="muted small">Always required</span>' :
+          (f.key === 'f_assigned' ? '<span class="muted small">Filled in automatically</span>' :
+            '<label class="small"><input type="checkbox" data-on-change="freq" data-i="' + i + '"' + (f.required ? ' checked' : '') + '> Required</label>') +
+          '<label class="small"><input type="checkbox" data-on-change="fhide" data-i="' + i + '"' + (f.hidden ? ' checked' : '') + '> Hidden</label>') + '</td>' +
         '<td class="row"><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="-1" aria-label="Move up">' + icon('up') + '</button><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="1" aria-label="Move down">' + icon('down') + '</button></td>' +
         '<td>' + (f.builtin ? '<span class="muted small">built-in</span>' : '<button class="btn sm danger" data-act="fdel" data-i="' + i + '">Delete</button>') + '</td></tr>';
     }).join('');
@@ -1297,20 +1355,50 @@
       '<label class="f"><span>Done status</span><select data-on-change="donestatus">' + d.statuses.map(function (s) {
         return '<option' + (s.name === d.doneStatus || s.orig === d.doneStatus ? ' selected' : '') + ' value="' + esc(s.orig || s.name) + '">' + esc(s.name) + '</option>';
       }).join('') + '</select></label>' +
-      '<label class="f"><span>Ongoing status (never goes overdue)</span><select data-on-change="ongoingstatus"><option value="">None</option>' + d.statuses.map(function (s) {
-        return '<option' + (d.ongoingStatus && (s.name === d.ongoingStatus || s.orig === d.ongoingStatus) ? ' selected' : '') + ' value="' + esc(s.orig || s.name) + '">' + esc(s.name) + '</option>';
-      }).join('') + '</select></label>' +
+      '<div class="f"><span>On hold: never overdue, no ETA emails</span><div>' + d.statuses.map(function (s) {
+        var key = s.orig || s.name, on = d.quiet.indexOf(key) !== -1;
+        return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="quiet" data-s="' + esc(key) + '" aria-pressed="' + on + '">' + esc(s.name) + '</button>';
+      }).join('') + '</div></div>' +
       '<p class="muted small">The first status means "not picked up yet". A DRI can move an item to any other status.</p></div></div>' +
       '<div class="card section"><h3>Fields</h3><div class="tablewrap"><table><thead><tr><th>Label</th><th>Type</th><th>Options</th><th></th><th>Order</th><th></th></tr></thead><tbody>' +
       fieldsHtml + '</tbody></table></div><div class="row"><input type="text" id="nf_label" placeholder="New field label" maxlength="60">' +
       '<select id="nf_type">' + C.FIELD_TYPES.map(function (t) { return '<option>' + t + '</option>'; }).join('') + '</select>' +
       '<button class="btn" data-act="fadd">Add field</button></div></div>' +
-      '<div class="card section"><h3>Reminders</h3><div class="grid2">' +
-      '<label class="f"><span>"Due soon" means within this many days</span><input type="number" min="0" max="30" value="' + esc(d.soonDays) + '" data-on-input="soondays"></label>' +
-      '<label class="f"><span>Signed as</span><input type="text" value="' + esc(d.sender) + '" data-on-input="sender" maxlength="80"></label></div>' +
-      '<label><input type="checkbox" data-on-change="inclater"' + (d.includeLater ? ' checked' : '') + '> Include items not yet urgent in reminders</label></div>' +
+      setupReminders(d) +
       '<div class="card section"><h3>Danger zone</h3><div class="row"><button class="btn danger" data-act="deldone">Delete all done items</button>' +
       '<button class="btn danger" data-act="delall">Delete everything</button></div></div>';
+  }
+  var DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  function hourLabel(h) { return (h % 12 || 12) + (h < 12 ? ' AM' : ' PM'); }
+  // The reminder schedule: each task's own emails, the daily digest, and the default ETA.
+  function setupReminders(d) {
+    var rules = d.taskMails.map(function (r, i) {
+      return '<div class="rule"><span>Email the DRI</span>' +
+        '<input type="number" min="' + (r.type === 'before' ? 0 : 1) + '" max="' + (r.type === 'after' ? 168 : 60) + '" value="' + esc(r.n) + '" data-on-input="rulen" data-i="' + i + '" aria-label="Number">' +
+        '<select data-on-change="ruletype" data-i="' + i + '" aria-label="When">' + C.MAIL_TYPES.map(function (t) {
+          return '<option value="' + t + '"' + (t === r.type ? ' selected' : '') + '>' + esc(C.MAIL_TYPE_LABELS[t]) + '</option>';
+        }).join('') + '</select>' +
+        '<button class="btn sm danger" data-act="ruledel" data-i="' + i + '">Remove</button></div>';
+    }).join('');
+    var hours = []; for (var h = 0; h < 24; h++) hours.push(h);
+    return '<div class="card section"><h3>Reminders</h3>' +
+      '<h4>Each task\'s own emails</h4>' +
+      (rules || '<p class="muted small">No task emails. Add one below.</p>') +
+      '<div class="row"><button class="btn" data-act="ruleadd">' + icon('plus') + 'Add an email</button></div>' +
+      '<p class="muted small">ETA emails skip finished and on-hold tasks. Replies to these emails are added to the task as status notes.</p>' +
+      '<h4>Daily digest</h4>' +
+      '<label><input type="checkbox" data-on-change="digeston"' + (d.digest.on ? ' checked' : '') + '> Send each DRI one email with all their open items</label>' +
+      '<div class="f"><span>On these days</span><div>' + DAY_NAMES.map(function (n, i) {
+        var on = d.digest.days.indexOf(i) !== -1;
+        return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="digestday" data-d="' + i + '" aria-pressed="' + on + '">' + n + '</button>';
+      }).join('') + '</div></div>' +
+      '<div class="grid2"><label class="f"><span>Send emails from (IST)</span><select data-on-change="mailhour">' + hours.map(function (h) {
+        return '<option value="' + h + '"' + (h === d.mailHour ? ' selected' : '') + '>' + hourLabel(h) + '</option>';
+      }).join('') + '</select></label>' +
+      '<label class="f"><span>"Due soon" means within this many days</span><input type="number" min="0" max="30" value="' + esc(d.soonDays) + '" data-on-input="soondays"></label>' +
+      '<label class="f"><span>Default ETA for a new task (days from today, 0 = none)</span><input type="number" min="0" max="365" value="' + esc(d.defaultEtaDays) + '" data-on-input="etadays"></label>' +
+      '<label class="f"><span>Signed as</span><input type="text" value="' + esc(d.sender) + '" data-on-input="sender" maxlength="80"></label></div>' +
+      '<label><input type="checkbox" data-on-change="inclater"' + (d.includeLater ? ' checked' : '') + '> Include items not yet urgent in the digest</label></div>';
   }
   function saveSetup() {
     var d = S.draft, renames = {}, statusRenames = {};
@@ -1318,7 +1406,7 @@
     d.statuses.forEach(function (x) { x.name = x.name.trim(); if (x.orig && x.name && x.orig !== x.name) statusRenames[x.orig] = x.name; });
     var opts = d.statuses.map(function (x) { return x.name; }).filter(Boolean);
     var doneEntry = d.statuses.filter(function (x) { return (x.orig || x.name) === d.doneStatus; })[0];
-    var ongoingEntry = d.statuses.filter(function (x) { return d.ongoingStatus && (x.orig || x.name) === d.ongoingStatus; })[0];
+    var quiet = d.statuses.filter(function (x) { return d.quiet.indexOf(x.orig || x.name) !== -1; }).map(function (x) { return x.name; });
     var fields = d.allFields.map(function (f) {
       var c = C.clone(f);
       if (c.key === 'status') c.options = opts;
@@ -1328,8 +1416,10 @@
       departments: d.depts.map(function (x) { return x.name; }).filter(Boolean),
       fields: fields,
       doneStatus: doneEntry ? doneEntry.name : opts[opts.length - 1],
-      ongoingStatus: ongoingEntry ? ongoingEntry.name : '',
-      soonDays: d.soonDays, sender: d.sender, includeLater: d.includeLater
+      quietStatuses: quiet,
+      soonDays: d.soonDays, sender: d.sender, includeLater: d.includeLater,
+      version: S.cfg.version, defaultEtaDays: d.defaultEtaDays, mailHour: d.mailHour,
+      digest: d.digest, taskMails: d.taskMails
     };
     api('PUT', '/config', { config: cfg, renames: renames, statusRenames: statusRenames }).then(function () {
       toast('Setup saved'); S.draft = null; S.f.dept = ''; S.f.status = '';
@@ -1508,6 +1598,21 @@
       if (t !== 'DELETE') return;
       api('POST', '/items/delete-all', { confirm: 'DELETE' }).then(function (r) { toast(r.deleted + ' deleted'); return refresh(); }).catch(fail);
     },
+    quiet: function (el) {
+      var s = el.getAttribute('data-s'), q = S.draft.quiet, i = q.indexOf(s);
+      if (i === -1) q.push(s); else q.splice(i, 1);
+      render();
+    },
+    ruleadd: function () {
+      if (S.draft.taskMails.length >= 12) return toast('At most 12 task emails');
+      S.draft.taskMails.push({ type: 'before', n: 2 }); render();
+    },
+    ruledel: function (el) { S.draft.taskMails.splice(+el.getAttribute('data-i'), 1); render(); },
+    digestday: function (el) {
+      var day = +el.getAttribute('data-d'), days = S.draft.digest.days, i = days.indexOf(day);
+      if (i === -1) days.push(day); else days.splice(i, 1);
+      days.sort(); render();
+    },
     adduser: openAddUser,
     chip: function (el) { el.classList.toggle('on'); },
     udept: function (el) {
@@ -1560,7 +1665,12 @@
     notify: function (el) { S.up.notify = el.checked; },
     setname: function (el) { S.draft[el.getAttribute('data-kind')][+el.getAttribute('data-i')].name = el.value; },
     donestatus: function (el) { S.draft.doneStatus = el.value; },
-    ongoingstatus: function (el) { S.draft.ongoingStatus = el.value; },
+    freq: function (el) { S.draft.allFields[+el.getAttribute('data-i')].required = el.checked; },
+    rulen: function (el) { S.draft.taskMails[+el.getAttribute('data-i')].n = parseInt(el.value, 10) || 0; },
+    ruletype: function (el) { S.draft.taskMails[+el.getAttribute('data-i')].type = el.value; render(); },
+    digeston: function (el) { S.draft.digest.on = el.checked; },
+    mailhour: function (el) { S.draft.mailHour = +el.value; },
+    etadays: function (el) { S.draft.defaultEtaDays = Math.max(0, parseInt(el.value, 10) || 0); },
     flabel: function (el) { S.draft.allFields[+el.getAttribute('data-i')].label = el.value; },
     ftype: function (el) {
       var f = S.draft.allFields[+el.getAttribute('data-i')];

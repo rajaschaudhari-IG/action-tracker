@@ -80,7 +80,44 @@ CREATE INDEX IF NOT EXISTS "IDX_session_expire" ON session (expire);
 async function init() {
   await pool.query(SCHEMA);
   await getConfig();
+  await migrateConfig();
   await bootstrapAdmin();
+}
+
+// Version 2: new statuses, City as a dropdown, required fields, and the editable email schedule.
+const OLD_STATUSES = {
+  'Continuous task (Not Picked)': 'Not picked',
+  WIP: 'Picked',
+  'Continuous task (Picked)': 'Picked',
+  Completed: 'Finished'
+};
+async function migrateConfig() {
+  await tx(async (c) => {
+    const cfg = await getConfig(c);
+    if ((cfg.version || 0) >= 2) return;
+    const status = cfg.fields.find((f) => f.key === 'status');
+    if (status && status.options.every((o) => o in OLD_STATUSES)) {
+      for (const [from, to] of Object.entries(OLD_STATUSES)) {
+        await c.query(`UPDATE items SET v = jsonb_set(v, '{status}', to_jsonb($2::text)) WHERE v->>'status' = $1`, [from, to]);
+      }
+      status.options = Core.STATUSES.slice();
+      cfg.doneStatus = 'Finished';
+      cfg.quietStatuses = ['Deprioritised'];
+      delete cfg.ongoingStatus;
+    }
+    for (const f of cfg.fields) {
+      if (f.key === 'f_city' && f.type === 'text') { f.type = 'select'; f.options = Core.CITIES.slice(); }
+      if (f.key === 'f_city' || f.key === 'f_business' || f.key === 'topic') f.required = true;
+    }
+    // Missing settings (email schedule, default ETA) take their defaults in cleanConfig.
+    const next = cleanConfig({ ...cfg, version: 2 });
+    await c.query(
+      `UPDATE items SET done_at = CASE WHEN v->>'status' = $1 THEN coalesce(done_at, now()) ELSE NULL END`,
+      [next.doneStatus]
+    );
+    await saveConfig(c, next);
+    console.log('Config moved to version 2 (new statuses, City dropdown, email schedule)');
+  });
 }
 
 async function getConfig(client = pool) {

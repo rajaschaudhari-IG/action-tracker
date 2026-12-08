@@ -18,30 +18,42 @@
   var FIELD_TYPES = ['text', 'longtext', 'date', 'select', 'tags', 'person', 'number'];
   var BUILTIN_KEYS = ['topic', 'created', 'dri', 'central', 'due', 'status'];
 
-  // Defaults mirror the "Action Items" Google Sheet: one department per meeting tab,
-  // the same columns, and the same four statuses.
+  var CITIES = ['Mumbai', 'Hyderabad', 'Pune', 'Chennai', 'Bangalore', 'Kolkata', 'Delhi', 'Global'];
+  var STATUSES = ['Not picked', 'Picked', 'Blocked', 'Deprioritised', 'Finished'];
+  // Task email rules. after: hours after the task is added. before: days before its ETA.
+  // overdue: days after its ETA, while it is still open.
+  var MAIL_TYPES = ['after', 'before', 'overdue'];
+  var MAIL_TYPE_LABELS = { after: 'hours after it is added', before: 'days before the ETA', overdue: 'days after the ETA (still open)' };
+
+  // Defaults follow the "Action Items" Google Sheet: one department per meeting tab and the same columns.
   var DEFAULT_CONFIG = {
+    version: 2,
     departments: ['Sales', 'Accelerate OPS', 'Product', 'Lender Management', 'Hiring Team',
       'Finance Sync', 'Central Team', 'Central Team Adhoc'],
     fields: [
       { key: 'created', label: 'Review date', type: 'date', builtin: true },
-      { key: 'f_city', label: 'City', type: 'text' },
-      { key: 'f_business', label: 'Business', type: 'select', options: ['DIY', 'Lending', 'DMP', 'Global'] },
-      { key: 'topic', label: 'Topic', type: 'text', builtin: true },
+      { key: 'f_city', label: 'City', type: 'select', options: CITIES, required: true },
+      { key: 'f_business', label: 'Business', type: 'select', options: ['DIY', 'Lending', 'DMP', 'Global'], required: true },
+      { key: 'topic', label: 'Topic', type: 'text', builtin: true, required: true },
       { key: 'dri', label: 'DRI', type: 'person', builtin: true },
       { key: 'central', label: 'Central team DRI', type: 'person', builtin: true },
       { key: 'due', label: 'ETA (Closure date)', type: 'date', builtin: true },
-      { key: 'status', label: 'Status', type: 'select', builtin: true,
-        options: ['Continuous task (Not Picked)', 'WIP', 'Continuous task (Picked)', 'Completed'] },
+      { key: 'status', label: 'Status', type: 'select', builtin: true, options: STATUSES },
       { key: 'f_notes', label: 'Notes', type: 'longtext' },
+      // Filled in automatically with the name of whoever adds the task.
       { key: 'f_assigned', label: 'Assigned by', type: 'person' }
     ],
-    doneStatus: 'Completed',
-    // An ongoing status never goes overdue: the task is picked up and runs continuously.
-    ongoingStatus: 'Continuous task (Picked)',
+    doneStatus: 'Finished',
+    // On-hold statuses never go overdue and get no ETA emails.
+    quietStatuses: ['Deprioritised'],
     soonDays: 3,
     sender: 'PMO',
-    includeLater: true
+    includeLater: true,
+    defaultEtaDays: 7,
+    // Emails go out from this hour (IST): the daily digest, and ETA emails.
+    mailHour: 9,
+    digest: { on: true, days: [1, 2, 3, 4, 5, 6] }, // 0 = Sunday
+    taskMails: [{ type: 'after', n: 3 }, { type: 'before', n: 3 }, { type: 'before', n: 1 }]
   };
 
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
@@ -118,12 +130,17 @@
   var BUCKETS = ['overdue', 'today', 'soon', 'later', 'ongoing', 'nodate', 'done'];
   var BUCKET_LABELS = {
     overdue: 'Overdue', today: 'Due today', soon: 'Due soon',
-    later: 'Later', ongoing: 'Ongoing', nodate: 'No date', done: 'Done'
+    later: 'Later', ongoing: 'On hold', nodate: 'No date', done: 'Done'
   };
   function isDone(item, cfg) { return (item.v && item.v.status) === cfg.doneStatus; }
+  // On-hold statuses (e.g. Deprioritised) never go overdue. ongoingStatus is the older single setting.
+  function isQuiet(status, cfg) {
+    if (!status) return false;
+    return (cfg.quietStatuses || []).indexOf(status) !== -1 || (!!cfg.ongoingStatus && status === cfg.ongoingStatus);
+  }
   function dueBucket(item, cfg, today) {
     if (isDone(item, cfg)) return 'done';
-    if (cfg.ongoingStatus && item.v && item.v.status === cfg.ongoingStatus) return 'ongoing';
+    if (isQuiet(item.v && item.v.status, cfg)) return 'ongoing';
     var due = item.v && item.v.due;
     if (!isISODate(due)) return 'nodate';
     var d = diffDays(due, today);
@@ -230,13 +247,22 @@
     group('🟠 DUE TODAY', r.today);
     group('🟡 DUE IN NEXT ' + (cfg.soonDays == null ? 3 : cfg.soonDays) + ' DAYS', r.soon);
     if (cfg.includeLater) group('⚪ OTHER OPEN ITEMS', r.later.concat(r.nodate));
-    if (cfg.includeLater) group('🔁 ONGOING', r.ongoing);
+    if (cfg.includeLater) group('⏸ ON HOLD', r.ongoing);
     group('👀 TO FOLLOW UP AS CENTRAL TEAM DRI', r.follow, true);
-    out.push('', 'Please update the status, or share a revised ETA for anything at risk.', '',
+    out.push('', 'Please update the status, or share a revised ETA for anything at risk.',
+      'To add an update to one item, reply to that item\'s own email.', '',
       'Thanks,', cfg.sender || 'PMO');
     if (appUrl) out.push('', 'Open the tracker: ' + appUrl);
     return { subject: subject, body: out.join('\n') };
   }
+  // "3 hours after it is added", "1 day before the ETA", "on the ETA day".
+  function mailRuleText(rule) {
+    var n = rule.n;
+    if (rule.type === 'after') return n + (n === 1 ? ' hour' : ' hours') + ' after it is added';
+    if (rule.type === 'before') return n === 0 ? 'on the ETA day' : n + (n === 1 ? ' day' : ' days') + ' before the ETA';
+    return n + (n === 1 ? ' day' : ' days') + ' after the ETA, if still open';
+  }
+
   function reminderHasContent(r, cfg) {
     return r.overdue.length + r.today.length + r.soon.length + r.follow.length +
       (cfg.includeLater ? r.later.length + r.nodate.length + r.ongoing.length : 0) > 0;
@@ -244,7 +270,8 @@
 
   return {
     ROLES: ROLES, ROLE_LABELS: ROLE_LABELS, FIELD_TYPES: FIELD_TYPES, BUILTIN_KEYS: BUILTIN_KEYS,
-    DEFAULT_CONFIG: DEFAULT_CONFIG, statusOptions: statusOptions, matchPerson: matchPerson, openCount: openCount, BUCKETS: BUCKETS, BUCKET_LABELS: BUCKET_LABELS,
+    DEFAULT_CONFIG: DEFAULT_CONFIG, CITIES: CITIES, STATUSES: STATUSES, MAIL_TYPES: MAIL_TYPES, MAIL_TYPE_LABELS: MAIL_TYPE_LABELS,
+    isQuiet: isQuiet, mailRuleText: mailRuleText, statusOptions: statusOptions, matchPerson: matchPerson, openCount: openCount, BUCKETS: BUCKETS, BUCKET_LABELS: BUCKET_LABELS,
     clone: clone, isAdmin: isAdmin, isAdminPlus: isAdminPlus, visibleDepts: visibleDepts,
     canSeeDept: canSeeDept, canEditDept: canEditDept, canEditAny: canEditAny, canSetStatus: canSetStatus,
     canUpdateStatusAtAll: canUpdateStatusAtAll, canManageReminders: canManageReminders,

@@ -37,10 +37,15 @@ The Action Item Tracker collects action items from each department's meeting, or
 
 **Default fields:** the sheet's columns: Review date, City, Business (DIY / Lending / DMP / Global), Topic, DRI, Central team DRI, ETA (Closure date), Status, Notes, Assigned by. The sheet's "Status Comments (DRI)" column is the item's status-note history. An Admin plus can add custom fields of any type.
 
-**Statuses (default):** Continuous task (Not Picked), WIP, Continuous task (Picked), Completed.
+**Statuses (default):** Not picked, Picked, Blocked, Deprioritised, Finished.
 - The **first** status means nobody has picked the item up yet. It is highlighted on the Overview and in the Tracker.
-- **Completed** is the done status.
-- **Continuous task (Picked)** is the *ongoing* status: the task runs continuously, so it never goes overdue.
+- **Finished** is the done status.
+- **Deprioritised** is an *on hold* status: it never goes overdue and gets no ETA emails. An Admin plus can mark any status as on hold.
+- Older data is moved over once, automatically: Continuous task (Not Picked) → Not picked; WIP and Continuous task (Picked) → Picked; Completed → Finished.
+
+**Adding an item:** Topic, City and Business are required (an Admin plus can mark other fields required). City is a dropdown: Mumbai, Hyderabad, Pune, Chennai, Bangalore, Kolkata, Delhi, Global. **Assigned by** is filled in automatically with the name of whoever adds the item. The ETA defaults to 7 days from today (configurable) if left unchanged.
+
+**Filters:** every view (Overview, Tracker, All items, Board, By DRI) has the same filter bar: Department, City, Business, DRI, Central team DRI, Status, a Review date range and an ETA range.
 
 **Central team DRI:** the central-team person who follows up on an item. The Tracker and By DRI views can count and group by Central team DRI. Each day's reminder to a Central team DRI also lists the overdue or due-today items they follow up on.
 
@@ -83,7 +88,7 @@ Every item falls into exactly one bucket, worked out in IST:
 | Bucket | Rule |
 |---|---|
 | Done | Status equals the configured "done" status |
-| Ongoing | Status equals the configured "ongoing" status (default: Continuous task (Picked)); never overdue |
+| On hold | Status is one of the on-hold statuses (default: Deprioritised); never overdue |
 | Overdue | Completion Date is before today |
 | Due today | Completion Date is today |
 | Due soon | Within the next *N* days (default 3, configurable) |
@@ -97,7 +102,10 @@ Every item falls into exactly one bucket, worked out in IST:
 - The time an item was completed is recorded automatically
 
 ### Reminders
-- An automatic daily email to every DRI at about 8:45 AM IST, Monday to Saturday
+- Fully editable in **Fields & setup → Reminders**: the list of per-task emails (N hours after it is added, N days before the ETA, N days after the ETA), the hour emails go out (IST), and which days the daily digest is sent
+- Default: an email 3 hours after an item is added, 3 days and 1 day before its ETA, and a daily digest Monday to Saturday at 9 AM IST
+- **Replies become status notes:** each task email has a tag like `[#1a2b3c4d]` in its subject. When the DRI replies, the reply text is added to the item as a status note (marked "email reply" in its history). If the reply's first line is `Status: Picked` (or any other status), the status changes too. The app reads the Gmail inbox of `SMTP_USER` over IMAP with the same App Password. Replies to the daily digest are not captured
+- An automatic daily email to every DRI (the digest)
 - Manual sending: "Email all now", or "Send now" for a single DRI
 - Fallback for DRIs without email: a pre-filled email link, a WhatsApp link (`wa.me`), or copy to clipboard
 
@@ -396,7 +404,7 @@ Exact name → a word inside the name (`HR` or `TA` → "HR / TA") → partial m
 ## 10. Daily reminders
 
 ### Flow
-1. GitHub Actions runs at **03:15 UTC (08:45 IST), Monday to Saturday**, and calls `POST /api/cron/daily`. It retries 6 times, 20 seconds apart, to allow for the free service waking up.
+1. GitHub Actions runs every hour (`task-emails.yml`) and calls `POST /api/cron/hourly`. That run reads email replies, sends the per-task emails that are due, and sends the digest once the configured hour has passed on a digest day (`daily-reminders.yml` can still call `POST /api/cron/daily` by hand). It retries 6 times, 20 seconds apart, to allow for the free service waking up.
 2. The server accepts either a GitHub Actions OIDC token (signature checked against GitHub's published keys; issuer, audience `action-tracker-cron`, expiry and `repository` = `CRON_GITHUB_REPO` checked) or `CRON_SECRET` (timing-safe comparison).
 3. If `reminder_runs` already has a row for today, it stops (no duplicates).
 4. For each DRI with open items, it builds the message and finds an email: **DRI contacts first**, then an **active app user with the same name**.

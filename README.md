@@ -1,6 +1,6 @@
 # Action Item Tracker
 
-Collects action items from each department's meeting, organises them (overview, table, board, by DRI) and emails every DRI a daily reminder about overdue and upcoming work.
+Collects action items from each department's meeting, organises them (overview, table, board, by DRI) and emails every DRI about their tasks on a schedule you set. Replies to those emails are added to the task as status notes.
 
 **Stack:** Node.js 22 + Express · PostgreSQL (Neon) · vanilla JS single-page app
 **Hosting (production):** frontend on **GitHub Pages**, backend API on **Render**.
@@ -28,8 +28,8 @@ src/          backend: Express API, database, validation, reminder mailer
 shared/       logic used by both browser and server (roles, due buckets, reminder text)
 public/       frontend: index.html, app.js, app.css, config.js (API address)
 scripts/      create-admin.js (lockout recovery), send-reminders.js
-.github/      pages.yml (frontend → GitHub Pages), daily-reminders.yml (daily digest),
-              task-emails.yml (hourly per-task emails)
+.github/      pages.yml (frontend → GitHub Pages), task-emails.yml (hourly: replies, per-task emails, digest),
+              daily-reminders.yml (digest on demand)
 render.yaml   Render Blueprint (free web service, API from production-backend)
 ```
 
@@ -50,7 +50,7 @@ The frontend (GitHub Pages) and the API (Render) are on different sites. Logins 
    - **Secrets and variables → Actions → Variables:** add `API_URL` = the Render address.
    - No secret to copy: the email workflows prove who they are with a token GitHub signs for each run, and the API accepts runs from the repo in `CRON_GITHUB_REPO`.
 4. **Publish the frontend:** push to `production-frontend`, or run Actions → "Frontend to GitHub Pages" → Run workflow. Then open `https://rajaschaudhari-ig.github.io/action-tracker/`, log in and set your own password.
-5. **Gmail:** turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords, and set `SMTP_USER` and `SMTP_PASS` on Render. Test from Actions → Daily DRI reminders → Run workflow.
+5. **Gmail:** turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords, and set `SMTP_USER` and `SMTP_PASS` on Render. The same App Password is used to read replies (IMAP). Test from Actions → Hourly task emails → Run workflow.
 
 **GitHub Pages and private repositories:** on a free GitHub account, Pages only works for **public** repositories. A private repository needs GitHub Pro or a Team plan.
 - If you make this repository public:

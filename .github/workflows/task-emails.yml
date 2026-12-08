@@ -1,8 +1,8 @@
 name: Hourly task emails
 
-# Sends each task's own emails to its DRI: about 3 hours after it is added,
-# 3 days before its ETA and 1 day before its ETA. Safe to run often: every
-# email is sent once (the app records it).
+# Each hour: adds email replies to their tasks as status notes, sends each
+# task's own emails on the schedule set in the app, and sends the daily digest
+# at the configured hour. Safe to run often: every email is sent once.
 on:
   schedule:
     - cron: '5 * * * *'   # every hour at :05

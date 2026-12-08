@@ -73,6 +73,14 @@ function rowToItem(r) {
 function noteEntry(user, status, text) {
   return { at: new Date().toISOString(), by: user.id, byName: user.name, status: status || null, text: text || '' };
 }
+// New tasks: "Assigned by" is whoever adds it, and an empty ETA becomes today + the default days.
+function autoFill(v, cfg, user) {
+  if (cfg.fields.some((f) => f.key === 'f_assigned')) v.f_assigned = user.name;
+  else delete v.f_assigned;
+  if (!v.due && cfg.defaultEtaDays > 0 && cfg.fields.some((f) => f.key === 'due')) {
+    v.due = Core.addDays(Core.todayISO(TZ), cfg.defaultEtaDays);
+  }
+}
 function addNote(notes, entry) {
   return [entry].concat(Array.isArray(notes) ? notes : []).slice(0, 50);
 }
@@ -168,10 +176,10 @@ api.post('/cron/daily', a(async (req, res) => {
   const result = await mailer.runDaily({ force: req.query.force === '1' });
   res.json(result);
 }));
-// Hourly: per-task emails (3 hours after adding, 3 days and 1 day before the ETA).
+// Hourly: per-task emails (the schedule in Setup), replies to them, and the daily digest at its hour.
 api.post('/cron/hourly', a(async (req, res) => {
   await checkCron(req);
-  res.json(await mailer.runTaskMails());
+  res.json(await mailer.runHourly());
 }));
 
 // CSRF: every non-GET request must carry X-Requested-With: fetch.
@@ -297,8 +305,9 @@ async function loadItem(id) {
 
 api.post('/items', auth, a(async (req, res) => {
   const cfg = await db.getConfig();
-  const { dept, v } = V.cleanItem(req.body, cfg);
+  const { dept, v } = V.cleanItem(req.body, cfg, { strict: true });
   if (!Core.canEditDept(req.user, dept)) throw deny();
+  autoFill(v, cfg, req.user);
   const note = V.cleanNote(req.body.note);
   const notes = note ? [noteEntry(req.user, v.status, note)] : [];
   const r = await db.pool.query(
@@ -312,8 +321,10 @@ api.post('/items', auth, a(async (req, res) => {
 api.put('/items/:id', auth, a(async (req, res) => {
   const cfg = await db.getConfig();
   const old = await loadItem(req.params.id);
-  const { dept, v } = V.cleanItem(req.body, cfg);
+  const { dept, v } = V.cleanItem(req.body, cfg, { strict: true });
   if (!Core.canEditDept(req.user, old.dept) || !Core.canEditDept(req.user, dept)) throw deny();
+  // "Assigned by" stays whoever added the task.
+  if (old.v.f_assigned) v.f_assigned = old.v.f_assigned; else delete v.f_assigned;
   const note = V.cleanNote(req.body.note);
   let notes = old.notes;
   const statusChanged = (old.v.status || '') !== v.status;
@@ -344,7 +355,7 @@ api.patch('/items/:id/status', auth, a(async (req, res) => {
   }
   const note = V.cleanNote(req.body.note);
   if (u.role === 'edit' && status === cfg.doneStatus && !note) {
-    throw new HttpError(400, 'Add a note when marking an item Completed');
+    throw new HttpError(400, `Add a note when marking an item ${cfg.doneStatus}`);
   }
   const v = { ...old.v, status };
   const notes = addNote(old.notes, noteEntry(u, status, note));
@@ -378,6 +389,7 @@ api.post('/items/bulk', auth, need(Core.canEditAny), a(async (req, res) => {
   list.forEach((raw, i) => {
     try {
       const it = V.cleanItem(raw, cfg);
+      if (!it.v.f_assigned && cfg.fields.some((f) => f.key === 'f_assigned')) it.v.f_assigned = req.user.name;
       if (!Core.canEditDept(req.user, it.dept)) throw deny(`Not allowed for department "${it.dept}"`);
       const k = dupKey(it.dept, it.v);
       if (seen.has(k)) { duplicates++; return; }

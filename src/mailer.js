@@ -85,7 +85,7 @@ async function sendReminders({ names } = {}) {
   return { today, sent, skipped, detail };
 }
 
-/** The once-a-day job. Skips if today already ran. */
+/** The once-a-day digest. Skips if today already ran. */
 async function runDaily({ force = false } = {}) {
   const today = Core.todayISO(TZ);
   if (force) await db.pool.query('DELETE FROM reminder_runs WHERE run_date = $1', [today]);
@@ -112,28 +112,36 @@ async function runDaily({ force = false } = {}) {
 }
 
 /* ---------- per-task emails ----------
- * Every new task gets up to three emails to its DRI(s):
- *   created  about 3 hours after it was added
- *   due3     3 days before its ETA
- *   due1     1 day before its ETA (or on the day, if that run was missed)
- * The hourly cron calls runTaskMails. Done and ongoing tasks get no ETA emails, and ETA emails
- * go out from 9 AM IST so nobody gets one at night. */
+ * Each open task gets emails to its DRI(s) on the schedule set in Setup (cfg.taskMails):
+ *   after N    N hours after it was added
+ *   before N   N days before its ETA (0 = on the day)
+ *   overdue N  N days after its ETA, while still open
+ * The hourly cron calls runHourly. Finished and on-hold tasks get no ETA emails, and ETA emails
+ * go out from cfg.mailHour (IST) so nobody gets one at night. */
 const MAX_PER_RUN = 150; // stays well under Gmail's 500 a day, with the daily digest
 const HOUR = 3600 * 1000;
+const CATCH_UP = 45 * HOUR; // an "after N hours" email missed for longer than this is dropped
 
 function istHour() {
   return +new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hour12: false }).format(new Date()) % 24;
 }
+function mailHour(cfg) { return cfg.mailHour == null ? 9 : cfg.mailHour; }
 
-function taskMailText(kind, it, cfg, today, appUrl, name) {
+// Replies are matched to their task by this tag in the subject.
+function itemTag(id) { return `[#${String(id).slice(0, 8)}]`; }
+
+function taskMailText(rule, it, cfg, today, appUrl, name) {
   const v = it.v;
   const label = (key, fallback) => ((cfg.fields.find((f) => f.key === key) || {}).label || fallback);
   const days = Core.isISODate(v.due) ? Core.diffDays(v.due, today) : null;
   let subject;
   let lead;
-  if (kind === 'created') {
+  if (rule.type === 'after') {
     subject = `New action item for you: ${v.topic}`;
     lead = `A new action item from the ${it.dept} meeting has you as DRI.`;
+  } else if (days < 0) {
+    subject = `Overdue by ${-days} day${days === -1 ? '' : 's'}: ${v.topic}`;
+    lead = `This action item was due on ${Core.fmtLong(v.due)} and is still open.`;
   } else {
     const when = days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
     subject = `Due ${when}: ${v.topic}`;
@@ -148,27 +156,49 @@ function taskMailText(kind, it, cfg, today, appUrl, name) {
     `${label('due', 'ETA')}: ${Core.isISODate(v.due) ? Core.fmtLong(v.due) : 'not set'}`,
     `Status: ${v.status || ''}`,
     v.central ? `${label('central', 'Central team DRI')}: ${v.central}` : null,
+    v.f_assigned ? `${label('f_assigned', 'Assigned by')}: ${v.f_assigned}` : null,
     '',
-    kind === 'created'
+    rule.type === 'after'
       ? 'Please pick it up and update its status in the tracker.'
       : 'Please update the status, or share a revised ETA if it is at risk.',
+    'You can also just reply to this email: your reply is added to the task as a status note.',
+    `To change the status too, start your reply with a line like "Status: ${Core.statusOptions(cfg)[1] || 'Picked'}".`,
     '', 'Thanks,', cfg.sender || 'PMO'
   ].filter((l) => l !== null);
   if (appUrl) lines.push('', `Open the tracker: ${appUrl}`);
-  return { subject, body: lines.join('\n') };
+  return { subject: `${subject} ${itemTag(it.id)}`, body: lines.join('\n') };
 }
 
-// Which task emails are due now for one item: [{kind, ref}].
+function ruleKind(rule) { return `${rule.type}:${rule.n}`; }
+
+// Which task emails are due now for one item: [{rule, kind, ref}].
+// For ETA rules only the closest one fires, so a task added two days before its ETA gets one
+// "due in 2 days" email rather than several at once.
 function dueTaskMails(it, cfg, today, now, hour, done) {
   const out = [];
   const has = (kind, ref) => done.has(`${it.id}|${kind}|${ref}`);
+  const rules = Array.isArray(cfg.taskMails) ? cfg.taskMails : [];
   const age = now - new Date(it.created_at).getTime();
-  // Only tasks from the last 2 days, so tasks that existed before this feature get no "new task" email.
-  if (age >= 3 * HOUR && age < 48 * HOUR && !has('created', '')) out.push({ kind: 'created', ref: '' });
-  if (hour < 9 || it.v.status === cfg.ongoingStatus || !Core.isISODate(it.v.due)) return out;
+  // A 'created' row marks tasks (bulk uploads) that should get no "new task" emails.
+  if (!has('created', '')) {
+    for (const r of rules.filter((x) => x.type === 'after')) {
+      if (age >= r.n * HOUR && age < r.n * HOUR + CATCH_UP && !has(ruleKind(r), '')) {
+        out.push({ rule: r, kind: ruleKind(r), ref: '' });
+      }
+    }
+  }
+  if (hour < mailHour(cfg) || Core.isQuiet(it.v.status, cfg) || !Core.isISODate(it.v.due)) return out;
   const d = Core.diffDays(it.v.due, today);
-  if (d >= 2 && d <= 3 && !has('due3', it.v.due)) out.push({ kind: 'due3', ref: it.v.due });
-  if (d >= 0 && d <= 1 && !has('due1', it.v.due)) out.push({ kind: 'due1', ref: it.v.due });
+  if (d >= 0) {
+    // The smallest "before" rule that still covers today's distance to the ETA.
+    const r = rules.filter((x) => x.type === 'before' && x.n >= d).sort((a, b) => a.n - b.n)[0];
+    if (r && !has(ruleKind(r), it.v.due)) out.push({ rule: r, kind: ruleKind(r), ref: it.v.due });
+  } else {
+    // The largest "overdue" rule already reached, within 3 days of its day, so adding a rule
+    // doesn't email every old overdue task at once.
+    const r = rules.filter((x) => x.type === 'overdue' && -d >= x.n).sort((a, b) => b.n - a.n)[0];
+    if (r && -d - r.n <= 3 && !has(ruleKind(r), it.v.due)) out.push({ rule: r, kind: ruleKind(r), ref: it.v.due });
+  }
   return out;
 }
 
@@ -198,9 +228,9 @@ async function runTaskMails() {
       for (const name of Core.splitDRIs(it.v.dri)) {
         const to = emails.get(name);
         if (!to) { detail.push({ item: it.id, kind: job.kind, name, status: 'no_email' }); continue; }
-        const msg = taskMailText(job.kind, it, cfg, today, appUrl, name);
+        const msg = taskMailText(job.rule, it, cfg, today, appUrl, name);
         try {
-          await t.sendMail({ from, to, subject: msg.subject, text: msg.body });
+          await t.sendMail({ from, to, replyTo: process.env.SMTP_USER, subject: msg.subject, text: msg.body });
           sent++;
           status = 'sent';
           detail.push({ item: it.id, kind: job.kind, name, email: to, status: 'sent' });
@@ -221,6 +251,132 @@ async function runTaskMails() {
   return { today, sent, detail };
 }
 
+/* ---------- replies ----------
+ * Reads unread replies in the sending Gmail inbox (IMAP, same App Password). A reply whose subject
+ * carries a task tag like [#1a2b3c4d], sent from a known contact or user, becomes a status note on
+ * that task. A first line "Status: <status>" also changes the status. Handled mail is marked read. */
+const MAX_REPLIES = 40;
+
+// The new text of a reply, without the quoted original below it.
+function replyText(text) {
+  const out = [];
+  for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
+    const t = line.trim();
+    if (/^>/.test(t)) break;
+    if (/^On .{4,300}wrote:$/i.test(t)) break;
+    if (/^-{2,}\s*(Original Message|Forwarded message)/i.test(t)) break;
+    if (/^(From|Sent|To|Subject):\s/.test(t) && out.some((l) => l.trim())) break;
+    if (/^--$/.test(t)) break; // signature
+    out.push(line);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function processReplies() {
+  if (!mailEnabled()) return { skipped: true, reason: 'Email is not set up' };
+  let ImapFlow;
+  let simpleParser;
+  try {
+    ({ ImapFlow } = require('imapflow'));
+    ({ simpleParser } = require('mailparser'));
+  } catch (e) {
+    return { skipped: true, reason: 'imapflow / mailparser not installed' };
+  }
+  const cfg = await db.getConfig();
+  const opts = Core.statusOptions(cfg);
+  const people = (await db.pool.query(`SELECT name, email FROM people WHERE email <> ''`)).rows;
+  const users = (await db.pool.query('SELECT id, name, email FROM users WHERE active')).rows;
+  const byEmail = new Map();
+  for (const p of people) byEmail.set(p.email.toLowerCase(), { name: p.name, id: null });
+  for (const u of users) byEmail.set(u.email.toLowerCase(), { name: u.name, id: u.id }); // users win: they have an id
+  const own = String(process.env.SMTP_USER || '').toLowerCase();
+
+  const client = new ImapFlow({
+    host: process.env.IMAP_HOST || 'imap.gmail.com',
+    port: parseInt(process.env.IMAP_PORT || '993', 10),
+    secure: true,
+    auth: { user: process.env.IMAP_USER || process.env.SMTP_USER, pass: process.env.IMAP_PASS || process.env.SMTP_PASS },
+    logger: false
+  });
+  const result = { added: 0, ignored: 0 };
+  await client.connect();
+  const lock = await client.getMailboxLock('INBOX');
+  try {
+    const since = new Date(Date.now() - 14 * 24 * HOUR);
+    const uids = (await client.search({ seen: false, since, subject: '[#' }, { uid: true })) || [];
+    for (const uid of uids.slice(0, MAX_REPLIES)) {
+      const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
+      const mail = await simpleParser(msg.source);
+      const tag = /\[#([0-9a-f]{8})\]/i.exec(mail.subject || '');
+      const fromAddr = String(((mail.from && mail.from.value && mail.from.value[0]) || {}).address || '').toLowerCase();
+      const who = byEmail.get(fromAddr);
+      let text = replyText(mail.text || '');
+      const found = tag && who && fromAddr !== own
+        ? await db.pool.query(`SELECT * FROM items WHERE id::text LIKE $1`, [tag[1].toLowerCase() + '%'])
+        : { rows: [] };
+      if (found.rows.length !== 1) {
+        result.ignored++;
+      } else {
+        const it = found.rows[0];
+        let status = null;
+        const m = /^\s*status\s*[:-]\s*(.+)$/i.exec(text.split('\n')[0] || '');
+        if (m) {
+          const want = opts.find((o) => o.toLowerCase() === m[1].trim().toLowerCase());
+          if (want) {
+            text = text.split('\n').slice(1).join('\n').trim();
+            if (want !== opts[0] && want !== it.v.status) status = want;
+          }
+        }
+        if (text || status) {
+          const note = {
+            at: new Date().toISOString(), by: who.id, byName: who.name, status,
+            text: text.slice(0, 5000), via: 'email'
+          };
+          const v = status ? { ...it.v, status } : it.v;
+          const doneAt = status ? (status === cfg.doneStatus ? (it.done_at || new Date()) : null) : it.done_at;
+          await db.pool.query(
+            `UPDATE items SET v = $2, notes = $3, done_at = $4, updated_at = now() WHERE id = $1`,
+            [it.id, v, JSON.stringify([note].concat(it.notes || []).slice(0, 50)), doneAt]
+          );
+          result.added++;
+        } else {
+          result.ignored++;
+        }
+      }
+      // Mark handled mail read either way, so it isn't looked at again every hour.
+      await client.messageFlagsAdd(String(uid), ['\\Seen'], { uid: true });
+    }
+  } finally {
+    lock.release();
+    await client.logout().catch(() => {});
+  }
+  return result;
+}
+
+// Everything the hourly cron does. Each part runs even if another fails.
+async function runHourly() {
+  const out = {};
+  const part = async (name, fn) => {
+    try {
+      out[name] = await fn();
+    } catch (e) {
+      console.error(`Hourly ${name} failed:`, e.message);
+      out[name] = { error: String(e.message).slice(0, 200) };
+    }
+  };
+  const cfg = await db.getConfig();
+  await part('replies', processReplies);
+  await part('taskMails', runTaskMails);
+  const today = Core.todayISO(TZ);
+  const weekday = new Date(today + 'T00:00:00Z').getUTCDay();
+  const digest = cfg.digest || { on: true, days: [1, 2, 3, 4, 5, 6] };
+  if (!mailEnabled()) out.digest = { skipped: true, reason: 'Email is not set up' };
+  else if (!digest.on || !digest.days.includes(weekday)) out.digest = { skipped: true, reason: 'No digest today' };
+  else if (istHour() < mailHour(cfg)) out.digest = { skipped: true, reason: 'Before the digest hour' };
+  else await part('digest', () => runDaily());
+  return out;
+}
+
 async function lastRun() {
   const r = await db.pool.query(
     `SELECT to_char(run_date, 'YYYY-MM-DD') AS date, started_at, sent, skipped
@@ -229,4 +385,4 @@ async function lastRun() {
   return r.rows[0] || null;
 }
 
-module.exports = { mailEnabled, sendReminders, runDaily, runTaskMails, lastRun, TZ };
+module.exports = { mailEnabled, sendReminders, runDaily, runTaskMails, runHourly, processReplies, replyText, dueTaskMails, lastRun, TZ };

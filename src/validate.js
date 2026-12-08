@@ -49,6 +49,7 @@ function cleanConfig(input) {
     const field = { key, label: str(f.label, 60) || (def ? def.label : key), type };
     if (builtin) field.builtin = true;
     if (f.hidden && key !== 'topic') field.hidden = true;
+    if ((f.required || key === 'topic') && key !== 'f_assigned') field.required = true;
     if (type === 'select') {
       field.options = uniqueStrings(f.options || [], 60, 100, 'options');
       if (key === 'status' && !field.options.length) throw bad('Status needs at least one option');
@@ -64,22 +65,56 @@ function cleanConfig(input) {
   const statusOpts = fields.find((f) => f.key === 'status').options;
   let doneStatus = str(input.doneStatus, 60);
   if (!statusOpts.includes(doneStatus)) doneStatus = statusOpts[statusOpts.length - 1];
-  let ongoingStatus = str(input.ongoingStatus, 60);
-  if (!statusOpts.includes(ongoingStatus) || ongoingStatus === doneStatus) ongoingStatus = '';
+  // On-hold statuses: never overdue, no ETA emails. The older single ongoingStatus folds in.
+  const quiet = (Array.isArray(input.quietStatuses) ? input.quietStatuses : [])
+    .concat(input.ongoingStatus ? [input.ongoingStatus] : [])
+    .map((s) => str(s, 60));
+  const quietStatuses = statusOpts.filter((s) => s !== doneStatus && quiet.includes(s));
 
-  let soonDays = parseInt(input.soonDays, 10);
-  if (!Number.isFinite(soonDays) || soonDays < 0) soonDays = 3;
-  soonDays = Math.min(soonDays, 30);
+  const D = Core.DEFAULT_CONFIG;
+  const soonDays = int(input.soonDays, 0, 30, 3);
+  const digestIn = input.digest && typeof input.digest === 'object' ? input.digest : D.digest;
+  const days = Array.isArray(digestIn.days) ? digestIn.days.map(Number) : D.digest.days;
 
   return {
+    version: Math.max(int(input.version, 0, 99, 0), D.version),
     departments,
     fields,
     doneStatus,
-    ongoingStatus,
+    quietStatuses,
     soonDays,
     sender: str(input.sender, 80) || 'PMO',
-    includeLater: input.includeLater !== false
+    includeLater: input.includeLater !== false,
+    defaultEtaDays: int(input.defaultEtaDays, 0, 365, D.defaultEtaDays),
+    mailHour: int(input.mailHour, 0, 23, D.mailHour),
+    digest: { on: digestIn.on !== false, days: [0, 1, 2, 3, 4, 5, 6].filter((d) => days.includes(d)) },
+    taskMails: cleanMailRules(Array.isArray(input.taskMails) ? input.taskMails : D.taskMails)
   };
+}
+
+function int(v, min, max, dflt) {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n)) return dflt;
+  return Math.min(max, Math.max(min, n));
+}
+
+const RULE_MAX = { after: 168, before: 60, overdue: 60 };
+function cleanMailRules(list) {
+  const out = [];
+  const seen = new Set();
+  for (const r of list) {
+    if (!r || !Core.MAIL_TYPES.includes(r.type)) continue;
+    const n = parseInt(r.n, 10);
+    if (!Number.isFinite(n) || n < (r.type === 'before' ? 0 : 1) || n > RULE_MAX[r.type]) {
+      throw bad(`Email rule "${r.n} ${Core.MAIL_TYPE_LABELS[r.type]}": use a number from ${r.type === 'before' ? 0 : 1} to ${RULE_MAX[r.type]}`);
+    }
+    const k = r.type + ':' + n;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ type: r.type, n });
+  }
+  if (out.length > 12) throw bad('At most 12 task email rules');
+  return out;
 }
 
 /* ---------- items ---------- */
@@ -118,7 +153,9 @@ function cleanValue(field, raw) {
   }
 }
 
-function cleanItem(body, cfg) {
+// strict: enforce every required field (the add / edit form). Bulk uploads only need the topic,
+// since rows moved over from the sheet often lack City or Business.
+function cleanItem(body, cfg, { strict = false } = {}) {
   if (!body || typeof body !== 'object') throw bad('Item is missing');
   const dept = str(body.dept, 60);
   if (!cfg.departments.includes(dept)) throw bad(`Unknown department "${dept}"`);
@@ -130,6 +167,10 @@ function cleanItem(body, cfg) {
     v[f.key] = val;
   }
   if (!v.topic) throw bad(`${(cfg.fields.find((f) => f.key === 'topic') || {}).label || 'Topic'} is required`);
+  if (strict) {
+    const missing = cfg.fields.find((f) => f.required && !f.hidden && f.key !== 'f_assigned' && v[f.key] == null);
+    if (missing) throw bad(`${missing.label} is required`);
+  }
   const statusField = cfg.fields.find((f) => f.key === 'status');
   if (!v.status) v.status = statusField.options[0];
   return { dept, v };
