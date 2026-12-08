@@ -20,7 +20,7 @@
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
   function norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
-  function uniq(arr) { var s = {}; return arr.filter(function (x) { if (s[x]) return false; s[x] = 1; return true; }); }
+  function uniq(arr) { var s = Object.create(null); return arr.filter(function (x) { if (s[x]) return false; s[x] = 1; return true; }); }
   function fieldOf(key) { return S.cfg.fields.filter(function (f) { return f.key === key; })[0]; }
   function statusOptions() { return fieldOf('status').options; }
   function shownFields() { return S.cfg.fields.filter(function (f) { return !f.hidden; }); }
@@ -94,7 +94,7 @@
   function knownNames() {
     var names = S.people.map(function (p) { return p.name; }).concat(S.userNames || []);
     S.items.forEach(function (it) { names = names.concat(C.splitDRIs(it.v.dri)); });
-    var seen = {};
+    var seen = Object.create(null);
     return names.filter(function (n) { var k = C.personKey(n); if (!k || seen[k]) return false; seen[k] = 1; return true; }).sort();
   }
   function personFor(name) {
@@ -382,14 +382,14 @@
   /* ================= overview ================= */
   // Counts per person (by 'dri' or 'central') and status. Items with several people count once for each.
   function tally(items, by) {
-    var rows = {}, tot = { n: {}, overdue: 0, total: 0, open: 0 };
+    var rows = Object.create(null), tot = { n: Object.create(null), overdue: 0, total: 0, open: 0 };
     items.forEach(function (it) {
       var late = bucketOf(it) === 'overdue', open = it.v.status !== S.cfg.doneStatus;
       var names = by ? C.splitDRIs(it.v[by]) : [];
       if (by && !names.length) names = [''];
       names.forEach(function (n) {
         var k = C.personKey(n);
-        var r = rows[k] || (rows[k] = { name: n, n: {}, overdue: 0, total: 0, open: 0, items: [] });
+        var r = rows[k] || (rows[k] = { name: n, n: Object.create(null), overdue: 0, total: 0, open: 0, items: [] });
         r.n[it.v.status] = (r.n[it.v.status] || 0) + 1;
         r.total++; r.items.push(it);
         if (open) r.open++;
@@ -471,7 +471,7 @@
     var counts = { overdue: 0, today: 0, soon: 0, open: 0, closed7: 0, notPicked: 0 };
     var first = statusOptions()[0];
     var weekAgo = C.addDays(S.today, -7);
-    var byDept = {}, byDri = {}, attention = [], items = filtered();
+    var byDept = Object.create(null), byDri = Object.create(null), attention = [], items = filtered();
     visibleDeptList().forEach(function (d) { if (!S.f.dept || d === S.f.dept) byDept[d] = { total: 0, done: 0, overdue: 0 }; });
     items.forEach(function (it) {
       var b = bucketOf(it);
@@ -546,17 +546,17 @@
       filterBar('');
     var any = false;
     groups.forEach(function (g) {
-      var rows = {}, items = filtered().filter(function (it) { return !g || it.dept === g; });
+      var rows = Object.create(null), items = filtered().filter(function (it) { return !g || it.dept === g; });
       if (!items.length) return;
       any = true;
-      var tot = { n: {}, overdue: 0, total: 0 };
+      var tot = { n: Object.create(null), overdue: 0, total: 0 };
       items.forEach(function (it) {
         var names = namesIn(it, by);
         if (!names.length) names = [''];
         var late = bucketOf(it) === 'overdue';
         names.forEach(function (n) {
           var k = C.personKey(n);
-          var r = rows[k] || (rows[k] = { name: n, n: {}, overdue: 0, total: 0, open: 0 });
+          var r = rows[k] || (rows[k] = { name: n, n: Object.create(null), overdue: 0, total: 0, open: 0 });
           r.n[it.v.status] = (r.n[it.v.status] || 0) + 1;
           r.total++;
           if (it.v.status !== S.cfg.doneStatus) r.open++;
@@ -627,7 +627,7 @@
   function optTag(val, label, cur) { return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc(label) + '</option>'; }
   // Everyone named in a person field, for the DRI and Central team DRI filters.
   function namesFor(key) {
-    var seen = {}, out = [];
+    var seen = Object.create(null), out = [];
     S.items.forEach(function (it) {
       C.splitDRIs(it.v[key]).forEach(function (n) { var k = C.personKey(n); if (k && !seen[k]) { seen[k] = 1; out.push(n); } });
     });
@@ -774,7 +774,7 @@
     }
 
     if (S.group) {
-      var groups = {}, order = [];
+      var groups = Object.create(null), order = [];
       list.forEach(function (it) {
         groupKeys(it, S.group).forEach(function (k) {
           if (!groups[k]) { groups[k] = []; order.push(k); }
@@ -797,7 +797,8 @@
 
   function csvFor(list) {
     var fields = S.cfg.fields;
-    function q(v) { v = String(v == null ? '' : v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+    // A cell starting with = + - @ would run as a formula in Excel, so it gets a leading quote.
+    function q(v) { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v) && isNaN(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
     var lines = [['Department'].concat(fields.map(function (f) { return f.label; }), ['Due bucket', 'Latest note']).map(q).join(',')];
     list.forEach(function (it) {
       lines.push([it.dept].concat(fields.map(function (f) {
@@ -1003,7 +1004,7 @@
         '<div class="small muted">' + (email ? esc(email) : 'No email in contacts') + (p && p.phone ? ' · ' + esc(p.phone) : '') +
         ' · <a href="#" data-act="editcontact" data-name="' + esc(r.name) + '">edit contact</a></div>' +
         '<pre class="msg">' + esc(msg.subject + '\n\n' + msg.body) + '</pre><div class="row">' +
-        '<a class="btn sm" href="mailto:' + esc(email || '') + '?subject=' + encodeURIComponent(msg.subject) + '&body=' + encodeURIComponent(msg.body) + '">' + icon('mail') + 'Email</a>' +
+        '<a class="btn sm" href="mailto:' + esc(email && /^[^\s@?&#%"<>,;:()]+@[^\s@?&#%"<>,;:()]+$/.test(email) ? email : '') + '?subject=' + encodeURIComponent(msg.subject) + '&body=' + encodeURIComponent(msg.body) + '">' + icon('mail') + 'Email</a>' +
         '<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/' + esc(phone) + '?text=' + encodeURIComponent(msg.body) + '">' + icon('chat') + 'WhatsApp</a>' +
         '<button class="btn sm" data-act="copymsg" data-name="' + esc(r.name) + '">' + icon('copy') + 'Copy</button>' +
         (canSend ? '<button class="btn sm" data-act="sendone" data-name="' + esc(r.name) + '">' + icon('send') + 'Send now</button>' : '') + '</div></div>';
@@ -1015,7 +1016,7 @@
       S.people.map(function (p) {
         return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.email) + '</td><td>' + esc(p.phone) + '</td><td class="row">' +
           '<button class="btn sm" data-act="editcontact" data-name="' + esc(p.name) + '">Edit</button>' +
-          '<button class="btn sm danger" data-act="delcontact" data-key="' + esc(p.key) + '">Remove</button></td></tr>';
+          (C.isAdmin(S.user) ? '<button class="btn sm danger" data-act="delcontact" data-key="' + esc(p.key) + '">Remove</button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '<div class="card empty">No contacts yet. Add them here or include DRI Email / DRI Phone columns in a bulk upload.</div>';
     return html;
   }
@@ -1203,7 +1204,7 @@
         records.push(rec);
       }
     });
-    var used = {}, map = {};
+    var used = Object.create(null), map = Object.create(null);
     headers.forEach(function (h) {
       var t = guessTarget(h, used);
       if (t !== 'ignore' && t !== 'new') used[t] = 1;
@@ -1255,7 +1256,7 @@
     var up = S.up, map = up.map, ed = editableDepts();
     var newStatuses = [], newFields = [], taken = {};
     S.cfg.fields.forEach(function (f) { taken[f.key] = 1; });
-    var colField = {};
+    var colField = Object.create(null);
     up.headers.forEach(function (h) {
       var t = map[h];
       if (t === 'new') {
@@ -1275,7 +1276,7 @@
     var phoneCol = up.headers.filter(function (h) { return map[h] === '_phone'; })[0];
     var hasTopic = up.headers.some(function (h) { return map[h] === 'topic'; });
 
-    var seen = {};
+    var seen = Object.create(null);
     S.items.forEach(function (it) { seen[it.dept + '|' + String(it.v.topic || '').trim().toLowerCase() + '|' + C.personKey(it.v.dri)] = 1; });
     var items = [], people = (up.contacts || []).slice(), dup = 0, outside = 0, noTopic = 0, badDates = 0, future = 0;
     up.records.forEach(function (rec) {
@@ -1691,7 +1692,7 @@
       var label = $('#nf_label').value.trim(), type = $('#nf_type').value;
       if (!label) return toast('Enter a label');
       if (S.draft.allFields.length >= 40) return toast('At most 40 fields');
-      var taken = {}; S.draft.allFields.forEach(function (f) { taken[f.key] = 1; });
+      var taken = Object.create(null); S.draft.allFields.forEach(function (f) { taken[f.key] = 1; });
       var f = { key: slugKey(label, taken), label: label, type: type };
       if (type === 'select') f.options = [];
       S.draft.allFields.push(f); render();

@@ -148,10 +148,13 @@ Set on Render (production) or in `.env` (local). See [`.env.example`](.env.examp
 | `APP_URL` | ✅ in production | Where people open the tracker; used in email links |
 | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` | first start | Creates the first Admin plus when there are no users |
 | `CRON_GITHUB_REPO` | for scheduled email | `owner/repo` whose workflows may call the cron endpoints |
+| `CRON_GITHUB_REPO_ID` | optional | The repository's numeric id; also checked, so a renamed or re-created repo can't take over |
 | `CRON_SECRET` | optional | Shared secret alternative for calling the cron endpoints |
 | `SMTP_USER`, `SMTP_PASS` | for email | Gmail address and App Password; also used to read replies |
 | `SMTP_HOST`, `SMTP_PORT`, `MAIL_FROM` | optional | Another SMTP server or sender name |
+| `MAIL_ALLOWED_DOMAINS` | optional | e.g. `company.com`: contacts may only have emails in these domains |
 | `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASS` | optional | Read replies from a different inbox |
+| `IMAP_AUTHSERV_ID` | optional | Server whose `Authentication-Results` are trusted; defaults to `mx.google.com` |
 | `APP_TIMEZONE` | optional | Defaults to `Asia/Kolkata` |
 | `PORT`, `NODE_ENV` | optional | Defaults to `3000`, `development` |
 
@@ -159,14 +162,15 @@ Set on Render (production) or in `.env` (local). See [`.env.example`](.env.examp
 
 - **Schedule:** Fields & setup → **Reminders**. Add or remove per-task email rules, pick the hour emails go out, and choose the digest days. Finished and on-hold items get no ETA emails.
 - **Delivery:** the hourly `task-emails.yml` workflow calls the API, which reads replies, sends what is due and records every email, so nothing is sent twice.
-- **Replies:** each task email's subject carries a tag like `[#1a2b3c4d]`. Replies from known DRIs or users to that address are added to the item as notes, marked *email reply* in its history. Replies to the daily digest are not captured.
+- **Replies:** each task email's subject carries a tag like `[#1a2b3c4d]`. A reply is added to the item as a note, marked *email reply* in its history, only if Gmail verified the sender (DMARC or DKIM) and the sender is the task's DRI, Central team DRI or whoever added it. A `Status:` line follows the same role rules as the app. Auto-replies and messages over 1 MB are skipped. Replies to the daily digest are not captured.
+- **Limits:** at most 150 task emails per run and 350 in any 24 hours, so the digest always fits under Gmail's daily limit.
 
 ## Operations
 
 | Task | How |
 |---|---|
 | Send the digest now | Reminders → **Email all now**, or Actions → *Daily DRI reminders* → Run workflow |
-| Locked out of every Admin plus account | `node scripts/create-admin.js you@company.com "Your Name" 'TempPass123'` with `DATABASE_URL` set |
+| Locked out of every Admin plus account | `node scripts/create-admin.js you@company.com "Your Name" "<a long temporary password>"` with `DATABASE_URL` set |
 | Send today's digest from a terminal | `npm run reminders -- --force` |
 | Check the API is up | `GET /healthz` returns `{"ok":true}` |
 

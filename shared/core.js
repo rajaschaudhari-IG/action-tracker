@@ -153,7 +153,7 @@
   /* ---------- people ---------- */
   function splitDRIs(s) {
     if (!s) return [];
-    var seen = {};
+    var seen = Object.create(null);
     return String(s).split(/\s*(?:,|&|\/|;|\+|\band\b)\s*/i)
       .map(function (x) { return x.trim(); })
       .filter(function (x) {
@@ -186,7 +186,7 @@
   // by = 'dri' (default) groups by DRI and adds `follow`: overdue or due-today items the person
   // follows up on as Central team DRI. by = 'central' groups by Central team DRI instead.
   function buildReminders(items, cfg, today, by) {
-    var map = {}, field = by === 'central' ? 'central' : 'dri';
+    var map = Object.create(null), field = by === 'central' ? 'central' : 'dri';
     function entry(name) {
       var k = personKey(name);
       return map[k] || (map[k] = { name: name, key: k, overdue: [], today: [], soon: [], later: [], ongoing: [], nodate: [], follow: [] });

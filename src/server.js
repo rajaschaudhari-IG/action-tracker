@@ -111,7 +111,11 @@ app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: PROD ? '1
 
 /* ---------- API ---------- */
 const api = express.Router();
-app.use('/api', express.json({ limit: '5mb' }), api);
+// Bulk uploads and setup can be large; every other request is small.
+const BIG_BODY = new Set(['/items/bulk', '/people/bulk', '/config']);
+const jsonBig = express.json({ limit: '5mb' });
+const jsonSmall = express.json({ limit: '100kb' });
+app.use('/api', (req, res, next) => (BIG_BODY.has(req.path) ? jsonBig : jsonSmall)(req, res, next), api);
 
 // CORS for the GitHub Pages frontend. No cookies are involved, so credentials stay off.
 api.use((req, res, next) => {
@@ -161,7 +165,26 @@ async function isGithubCron(tok) {
   const now = Date.now() / 1000;
   return claims.iss === GH_ISS && claims.aud === CRON_AUD
     && String(claims.repository || '').toLowerCase() === CRON_REPO
+    && (!CRON_REPO_ID || String(claims.repository_id) === CRON_REPO_ID)
+    && CRON_WORKFLOW_RE.test(String(claims.workflow_ref || ''))
+    && CRON_EVENTS.has(claims.event_name)
     && typeof claims.exp === 'number' && claims.exp > now && (claims.nbf || 0) <= now + 60;
+}
+// Only the two email workflows, run on a schedule or by hand from a main branch, may call the cron
+// endpoints. A pull request or a workflow added on another branch gets a token too, but not access.
+const CRON_REPO_ID = (process.env.CRON_GITHUB_REPO_ID || '').trim();
+const CRON_EVENTS = new Set(['schedule', 'workflow_dispatch']);
+const CRON_WORKFLOW_RE = /^[^@]+\/\.github\/workflows\/(task-emails|daily-reminders)\.yml@refs\/heads\/(development|production)$/;
+// The scheduled jobs only print counts, and GitHub Actions logs are public, so no names or emails.
+function cronSummary(x) {
+  if (!x || typeof x !== 'object') return x;
+  const out = {};
+  for (const [k, v] of Object.entries(x)) {
+    if (k === 'detail' || k === 'email' || k === 'emails') continue;
+    if (k === 'error') { out.error = true; continue; }
+    out[k] = v && typeof v === 'object' && !Array.isArray(v) ? cronSummary(v) : (Array.isArray(v) ? v.length : v);
+  }
+  return out;
 }
 async function checkCron(req) {
   const secret = process.env.CRON_SECRET || '';
@@ -173,13 +196,13 @@ async function checkCron(req) {
 }
 api.post('/cron/daily', a(async (req, res) => {
   await checkCron(req);
-  const result = await mailer.runDaily({ force: req.query.force === '1' });
-  res.json(result);
+  // Never forced from here: a resend of today's digest needs an Admin in the app.
+  res.json(cronSummary(await mailer.runDaily()));
 }));
 // Hourly: per-task emails (the schedule in Setup), replies to them, and the daily digest at its hour.
 api.post('/cron/hourly', a(async (req, res) => {
   await checkCron(req);
-  res.json(await mailer.runHourly());
+  res.json(cronSummary(await mailer.runHourly()));
 }));
 
 // CSRF: every non-GET request must carry X-Requested-With: fetch.
@@ -234,11 +257,23 @@ const loginLimiter = rateLimit({
   skipSuccessfulRequests: true,
   handler: (req, res) => res.status(429).json({ error: 'Too many login attempts. Try again in 15 minutes.' })
 });
+// A second limit per account, so many addresses can't take turns guessing one password.
+const accountLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 20,
+  standardHeaders: false,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => 'acct:' + String((req.body && req.body.email) || '').trim().toLowerCase().slice(0, 200),
+  handler: (req, res) => res.status(429).json({ error: 'Too many login attempts for this account. Try again in an hour.' })
+});
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 12);
 
-api.post('/auth/login', loginLimiter, a(async (req, res) => {
+api.post('/auth/login', loginLimiter, accountLimiter, a(async (req, res) => {
   const email = V.str(req.body.email, 200).toLowerCase();
   const password = typeof req.body.password === 'string' ? req.body.password : '';
+  // bcrypt only reads 72 bytes; refusing long input early keeps hashing cheap.
+  if (password.length > 200) throw new HttpError(401, 'Wrong email or password');
   const r = await db.pool.query('SELECT * FROM users WHERE email = $1', [email]);
   const u = r.rows[0];
   const ok = await bcrypt.compare(password, u ? u.password_hash : DUMMY_HASH);
@@ -503,6 +538,13 @@ api.put('/config', auth, need(Core.canConfigure), a(async (req, res) => {
       if (n.rows.length) {
         throw new HttpError(400, `"${n.rows[0].dept}" still has ${n.rows[0].n} task(s). Move or delete them first.`);
       }
+      // An Edit or View user with no departments left would see every department, so stop here.
+      const left = await c.query(
+        `SELECT name FROM users WHERE active AND role IN ('edit', 'view')
+         AND cardinality(departments) > 0 AND departments <@ $1::text[] LIMIT 1`, [removed]);
+      if (left.rows.length) {
+        throw new HttpError(400, `${left.rows[0].name} only has departments you are removing. Give them another department first.`);
+      }
       for (const d of removed) await c.query('UPDATE users SET departments = array_remove(departments, $1)', [d]);
     }
     // de-duplicate user department lists after renames
@@ -530,8 +572,26 @@ api.put('/config', auth, need(Core.canConfigure), a(async (req, res) => {
 }));
 
 /* ---------- DRI contacts ---------- */
+// Optional: MAIL_ALLOWED_DOMAINS=company.com,partner.org keeps task emails inside those domains.
+const MAIL_DOMAINS = String(process.env.MAIL_ALLOWED_DOMAINS || '').split(',')
+  .map((s) => s.trim().toLowerCase()).filter(Boolean);
+function checkMailDomain(email) {
+  if (!email || !MAIL_DOMAINS.length) return;
+  if (!MAIL_DOMAINS.includes(email.split('@').pop())) {
+    throw new HttpError(400, `Emails must end in ${MAIL_DOMAINS.map((d) => '@' + d).join(' or ')}`);
+  }
+}
 api.put('/people', auth, need(Core.canManageReminders), a(async (req, res) => {
   const p = V.cleanPerson(req.body);
+  checkMailDomain(p.email);
+  // Only an Admin may change an email or phone already on file, so nobody can quietly
+  // redirect someone else's task emails. Edit plus can fill in blanks.
+  if (!Core.isAdmin(req.user)) {
+    const old = (await db.pool.query('SELECT email, phone FROM people WHERE key = $1', [p.key])).rows[0];
+    if (old && ((old.email && old.email !== p.email) || (old.phone && old.phone !== p.phone))) {
+      throw deny('Only an Admin can change an email or phone already saved');
+    }
+  }
   await db.pool.query(
     `INSERT INTO people (key, name, email, phone) VALUES ($1, $2, $3, $4)
      ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone`,
@@ -545,7 +605,7 @@ api.post('/people/bulk', auth, need(Core.canManageReminders), a(async (req, res)
   const clean = [];
   const errors = [];
   for (const raw of list) {
-    try { clean.push(V.cleanPerson(raw)); } catch (e) { errors.push(e.message); }
+    try { const p = V.cleanPerson(raw); checkMailDomain(p.email); clean.push(p); } catch (e) { errors.push(e.message); }
   }
   if (clean.length) {
     await db.pool.query(
@@ -561,7 +621,7 @@ api.post('/people/bulk', auth, need(Core.canManageReminders), a(async (req, res)
   res.json({ saved: clean.length, errors });
 }));
 
-api.delete('/people/:key', auth, need(Core.canManageReminders), a(async (req, res) => {
+api.delete('/people/:key', auth, need(Core.isAdmin, 'Only an Admin can delete a contact'), a(async (req, res) => {
   await db.pool.query('DELETE FROM people WHERE key = $1', [V.str(req.params.key, 200)]);
   res.json({ ok: true });
 }));
@@ -570,9 +630,11 @@ api.delete('/people/:key', auth, need(Core.canManageReminders), a(async (req, re
 async function cleanRoleDepts(role, departments) {
   if (!Core.ROLES.includes(role)) throw new HttpError(400, 'Invalid role');
   const cfg = await db.getConfig();
-  let depts = Array.isArray(departments) ? [...new Set(departments.map(String))] : [];
-  depts = depts.filter((d) => cfg.departments.includes(d));
+  const asked = Array.isArray(departments) ? [...new Set(departments.map(String))] : [];
+  let depts = asked.filter((d) => cfg.departments.includes(d));
   if (role === 'admin_plus' || role === 'admin') depts = [];
+  // Unknown departments must not shrink to "none", which means every department.
+  else if (asked.length && !depts.length) throw new HttpError(400, 'Pick departments from the list');
   if (role === 'edit_plus' && !depts.length) throw new HttpError(400, 'Edit plus needs at least one department');
   return depts;
 }

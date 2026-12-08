@@ -171,9 +171,9 @@ async function bootstrapAdmin() {
   if (r.rows[0].n > 0) return;
   const email = (process.env.ADMIN_EMAIL || '').trim();
   const password = process.env.ADMIN_PASSWORD || '';
-  if (!email || password.length < 8) {
-    console.warn('No users exist yet. Set ADMIN_EMAIL and ADMIN_PASSWORD (8+ chars) and restart, ' +
-      'or run: node scripts/create-admin.js you@company.com "Your Name" \'TempPass123\'');
+  if (!email || password.length < 12 || /^(tempPass123|password|changeme)/i.test(password)) {
+    console.warn('No users exist yet. Set ADMIN_EMAIL and a long, unique ADMIN_PASSWORD (12+ chars) and restart, ' +
+      'or run: node scripts/create-admin.js you@company.com "Your Name" "<a long temporary password>"');
     return;
   }
   await upsertAdmin(email, (process.env.ADMIN_NAME || 'Admin').trim(), password, { mustChange: true });

@@ -1,6 +1,15 @@
 /* Light / dark / system theme. Loaded in <head> without defer so the right colours are set
  * before the first paint (no white flash in dark mode). The choice is kept in this browser only. */
 (function () {
+  // GitHub Pages can't send a header that forbids framing, so refuse to run inside another site's
+  // frame (clickjacking): the page stays hidden there, so there is nothing to trick anyone into clicking.
+  try {
+    if (window.top !== window.self) {
+      window.__framed = true;
+      document.documentElement.style.display = 'none';
+      try { window.top.location = window.self.location.href; } catch (e) { /* blocked by sandbox */ }
+    }
+  } catch (e) { window.__framed = true; document.documentElement.style.display = 'none'; }
   var KEY = 'tracker.theme', root = document.documentElement;
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 

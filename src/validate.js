@@ -182,26 +182,30 @@ function cleanNote(text) {
   return s;
 }
 
+// No characters that could add a second recipient or header to a mailto: link or an email.
+const EMAIL_RE = /^[^\s@?&#%"<>,;:()[\]\\]+@[^\s@?&#%"<>,;:()[\]\\]+\.[a-z]{2,}$/;
+
 function cleanPerson(p) {
   if (!p || typeof p !== 'object') throw bad('Contact is missing');
   const name = str(p.name, 200);
   const key = Core.personKey(name);
   if (!key) throw bad('Contact name is required');
   const email = str(p.email, 200).toLowerCase();
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad(`Invalid email for ${name}`);
+  if (email && !EMAIL_RE.test(email)) throw bad(`Invalid email for ${name}`);
   const phone = str(p.phone, 30).replace(/[^\d+]/g, '');
   return { key, name, email, phone };
 }
 
 function cleanEmail(e) {
   const s = str(e, 200).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) throw bad('Enter a valid email');
+  if (!EMAIL_RE.test(s)) throw bad('Enter a valid email');
   return s;
 }
 
 function cleanPassword(p) {
   const s = typeof p === 'string' ? p : '';
   if (s.length < 8) throw bad('Password must be at least 8 characters');
+  if (s.length > 200) throw bad('Password must be at most 200 characters');
   if (s.length > 200) throw bad('Password is too long');
   return s;
 }

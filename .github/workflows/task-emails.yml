@@ -34,7 +34,8 @@ jobs:
           for i in 1 2 3 4 5 6; do
             code=$(curl -s -o out.json -w '%{http_code}' --max-time 90 -X POST \
               -H "Authorization: Bearer $(auth)" "${APP_URL%/}/api/cron/hourly" || echo 000)
-            echo "Attempt $i: HTTP $code"; cat out.json 2>/dev/null; echo
+            # Actions logs are public: print counts only, never names or addresses.
+            echo "Attempt $i: HTTP $code $(jq -c 'del(.. | objects | .detail?, .email?, .emails?)' out.json 2>/dev/null)"
             if [ "$code" = "200" ]; then exit 0; fi
             if [ "$code" = "401" ]; then echo "The app refused this run. Check CRON_GITHUB_REPO on Render."; exit 1; fi
             sleep 20

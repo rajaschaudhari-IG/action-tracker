@@ -23,6 +23,13 @@ function getTransporter() {
   return transporter;
 }
 
+// An object, so nodemailer encodes the name and nothing in it can add another header or address.
+function fromHeader(cfg) {
+  if (process.env.MAIL_FROM) return process.env.MAIL_FROM;
+  const name = String(cfg.sender || 'PMO').replace(/[\r\n"<>]/g, '').slice(0, 80) || 'PMO';
+  return { name, address: process.env.SMTP_USER };
+}
+
 async function loadContext() {
   const cfg = await db.getConfig();
   const items = (await db.pool.query('SELECT id, dept, v FROM items')).rows;
@@ -60,7 +67,7 @@ async function sendReminders({ names } = {}) {
     list = list.filter((r) => want.has(r.key));
   }
   const appUrl = process.env.APP_URL || '';
-  const from = process.env.MAIL_FROM || `"${(cfg.sender || 'PMO').replace(/"/g, '')}" <${process.env.SMTP_USER}>`;
+  const from = fromHeader(cfg);
   const detail = [];
   let sent = 0;
   let skipped = 0;
@@ -118,7 +125,8 @@ async function runDaily({ force = false } = {}) {
  *   overdue N  N days after its ETA, while still open
  * The hourly cron calls runHourly. Finished and on-hold tasks get no ETA emails, and ETA emails
  * go out from cfg.mailHour (IST) so nobody gets one at night. */
-const MAX_PER_RUN = 150; // stays well under Gmail's 500 a day, with the daily digest
+const MAX_PER_RUN = 150; // per hourly run
+const DAILY_CAP = 350; // task emails in any 24 hours, leaving room for the digest under Gmail's 500
 const HOUR = 3600 * 1000;
 const CATCH_UP = 45 * HOUR; // an "after N hours" email missed for longer than this is dropped
 
@@ -217,12 +225,17 @@ async function runTaskMails() {
     [cfg.doneStatus]
   )).rows.map((r) => `${r.item_id}|${r.kind}|${r.ref}`));
   const appUrl = process.env.APP_URL || '';
-  const from = process.env.MAIL_FROM || `"${(cfg.sender || 'PMO').replace(/"/g, '')}" <${process.env.SMTP_USER}>`;
+  const from = fromHeader(cfg);
   const detail = [];
   let sent = 0;
+  // Gmail allows about 500 a day; keep task emails under DAILY_CAP so the digest still goes out.
+  const recent = (await db.pool.query(
+    `SELECT count(*)::int AS n FROM item_mails WHERE status = 'sent' AND sent_at > now() - interval '24 hours'`
+  )).rows[0].n;
+  const budget = Math.max(0, Math.min(MAX_PER_RUN, DAILY_CAP - recent));
   for (const it of items) {
     for (const job of dueTaskMails(it, cfg, today, now, hour, done)) {
-      if (sent >= MAX_PER_RUN) return { today, sent, detail, more: true };
+      if (sent >= budget) return { today, sent, detail, more: true };
       let status = 'no_email';
       let failed = false;
       for (const name of Core.splitDRIs(it.v.dri)) {
@@ -254,8 +267,37 @@ async function runTaskMails() {
 /* ---------- replies ----------
  * Reads unread replies in the sending Gmail inbox (IMAP, same App Password). A reply whose subject
  * carries a task tag like [#1a2b3c4d], sent from a known contact or user, becomes a status note on
- * that task. A first line "Status: <status>" also changes the status. Handled mail is marked read. */
+ * that task. A first line "Status: <status>" also changes the status. Handled mail is marked read.
+ * A reply counts only if the receiving server verified the sender (DMARC or a matching DKIM
+ * signature) and the sender is the task's DRI, Central team DRI or whoever added it. */
 const MAX_REPLIES = 40;
+const MAX_REPLY_BYTES = 1024 * 1024;
+// The server that stamps Authentication-Results on incoming mail (Gmail by default).
+const AUTHSERV = (process.env.IMAP_AUTHSERV_ID || 'mx.google.com').toLowerCase();
+
+function headerList(mail, name) {
+  const h = mail.headers && mail.headers.get(name);
+  return (Array.isArray(h) ? h : h ? [h] : []).map((x) => String(typeof x === 'object' && x.value ? x.value : x));
+}
+// Only the topmost Authentication-Results from our own server counts; senders can add others below it.
+function senderVerified(mail, fromAddr) {
+  const domain = fromAddr.split('@').pop();
+  const ours = headerList(mail, 'authentication-results')
+    .map((h) => h.replace(/\s+/g, ' ').trim().toLowerCase())
+    .find((h) => h.startsWith(AUTHSERV + ';') || h.startsWith(AUTHSERV + ' '));
+  if (!ours || !domain) return false;
+  const esc = domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const end = '(?=[\\s;]|$)'; // the whole domain, so "company.com.evil.net" doesn't count
+  if (new RegExp(`\\bdmarc=pass\\b[^;]*header\\.from=${esc}${end}`).test(ours)) return true;
+  return new RegExp(`\\bdkim=pass\\b[^;]*header\\.(i|d)=@?${esc}${end}`).test(ours);
+}
+// Out-of-office and other automatic replies.
+function isAutoReply(mail) {
+  const auto = headerList(mail, 'auto-submitted').join(' ').toLowerCase();
+  if (auto && !/^\s*no\b/.test(auto)) return true;
+  if (/\b(auto_reply|bulk|junk|list)\b/i.test(headerList(mail, 'precedence').join(' '))) return true;
+  return headerList(mail, 'x-autoreply').length > 0 || headerList(mail, 'x-autorespond').length > 0;
+}
 
 // The new text of a reply, without the quoted original below it.
 function replyText(text) {
@@ -285,11 +327,12 @@ async function processReplies() {
   const cfg = await db.getConfig();
   const opts = Core.statusOptions(cfg);
   const people = (await db.pool.query(`SELECT name, email FROM people WHERE email <> ''`)).rows;
-  const users = (await db.pool.query('SELECT id, name, email FROM users WHERE active')).rows;
+  const users = (await db.pool.query('SELECT * FROM users WHERE active')).rows;
   const byEmail = new Map();
-  for (const p of people) byEmail.set(p.email.toLowerCase(), { name: p.name, id: null });
-  for (const u of users) byEmail.set(u.email.toLowerCase(), { name: u.name, id: u.id }); // users win: they have an id
+  for (const p of people) byEmail.set(p.email.toLowerCase(), { name: p.name, user: null });
+  for (const u of users) byEmail.set(u.email.toLowerCase(), { name: u.name, user: u }); // users win: they have a role
   const own = String(process.env.SMTP_USER || '').toLowerCase();
+  const { emails } = await loadContext();
 
   const client = new ImapFlow({
     host: process.env.IMAP_HOST || 'imap.gmail.com',
@@ -298,53 +341,56 @@ async function processReplies() {
     auth: { user: process.env.IMAP_USER || process.env.SMTP_USER, pass: process.env.IMAP_PASS || process.env.SMTP_PASS },
     logger: false
   });
-  const result = { added: 0, ignored: 0 };
+  const result = { added: 0, ignored: 0, unverified: 0, notOwner: 0 };
   await client.connect();
   const lock = await client.getMailboxLock('INBOX');
   try {
     const since = new Date(Date.now() - 14 * 24 * HOUR);
     const uids = (await client.search({ seen: false, since, subject: '[#' }, { uid: true })) || [];
     for (const uid of uids.slice(0, MAX_REPLIES)) {
+      // Mark it read first, so a message that fails below isn't retried every hour.
+      await client.messageFlagsAdd(String(uid), ['\Seen'], { uid: true });
+      const head = await client.fetchOne(String(uid), { size: true }, { uid: true });
+      if (!head || head.size > MAX_REPLY_BYTES) { result.ignored++; continue; }
       const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
       const mail = await simpleParser(msg.source);
       const tag = /\[#([0-9a-f]{8})\]/i.exec(mail.subject || '');
       const fromAddr = String(((mail.from && mail.from.value && mail.from.value[0]) || {}).address || '').toLowerCase();
       const who = byEmail.get(fromAddr);
+      if (!tag || !who || fromAddr === own || isAutoReply(mail)) { result.ignored++; continue; }
+      // The From address is easy to fake; trust it only if the receiving server verified it.
+      if (!senderVerified(mail, fromAddr)) { result.unverified++; continue; }
+      const found = await db.pool.query(`SELECT * FROM items WHERE id::text LIKE $1`, [tag[1].toLowerCase() + '%']);
+      if (found.rows.length !== 1) { result.ignored++; continue; }
+      const it = found.rows[0];
+      // Only the people the task emails go to (DRI, Central team DRI) or whoever added it may reply.
+      const owners = new Set(Core.splitDRIs(it.v.dri).concat(Core.splitDRIs(it.v.central))
+        .map((n) => String(emails.get(n) || '').toLowerCase()).filter(Boolean));
+      if (!owners.has(fromAddr) && !(who.user && who.user.id === it.created_by)) { result.notOwner++; continue; }
       let text = replyText(mail.text || '');
-      const found = tag && who && fromAddr !== own
-        ? await db.pool.query(`SELECT * FROM items WHERE id::text LIKE $1`, [tag[1].toLowerCase() + '%'])
-        : { rows: [] };
-      if (found.rows.length !== 1) {
-        result.ignored++;
-      } else {
-        const it = found.rows[0];
-        let status = null;
-        const m = /^\s*status\s*[:-]\s*(.+)$/i.exec(text.split('\n')[0] || '');
-        if (m) {
-          const want = opts.find((o) => o.toLowerCase() === m[1].trim().toLowerCase());
-          if (want) {
-            text = text.split('\n').slice(1).join('\n').trim();
-            if (want !== opts[0] && want !== it.v.status) status = want;
-          }
-        }
-        if (text || status) {
-          const note = {
-            at: new Date().toISOString(), by: who.id, byName: who.name, status,
-            text: text.slice(0, 5000), via: 'email'
-          };
-          const v = status ? { ...it.v, status } : it.v;
-          const doneAt = status ? (status === cfg.doneStatus ? (it.done_at || new Date()) : null) : it.done_at;
-          await db.pool.query(
-            `UPDATE items SET v = $2, notes = $3, done_at = $4, updated_at = now() WHERE id = $1`,
-            [it.id, v, JSON.stringify([note].concat(it.notes || []).slice(0, 50)), doneAt]
-          );
-          result.added++;
-        } else {
-          result.ignored++;
+      let status = null;
+      const m = /^\s*status\s*[:-]\s*(.+)$/i.exec(text.split('\n')[0] || '');
+      if (m) {
+        const want = opts.find((o) => o.toLowerCase() === m[1].trim().toLowerCase());
+        if (want) {
+          text = text.split('\n').slice(1).join('\n').trim();
+          // Same rule as in the app: a user may only set statuses their role allows.
+          const allowed = !who.user || Core.canSetStatus(who.user, it.dept, want, cfg);
+          if (allowed && want !== opts[0] && want !== it.v.status) status = want;
         }
       }
-      // Mark handled mail read either way, so it isn't looked at again every hour.
-      await client.messageFlagsAdd(String(uid), ['\\Seen'], { uid: true });
+      if (!text && !status) { result.ignored++; continue; }
+      const note = {
+        at: new Date().toISOString(), by: who.user ? who.user.id : null, byName: who.name, status,
+        text: text.slice(0, 5000), via: 'email'
+      };
+      const v = status ? { ...it.v, status } : it.v;
+      const doneAt = status ? (status === cfg.doneStatus ? (it.done_at || new Date()) : null) : it.done_at;
+      await db.pool.query(
+        `UPDATE items SET v = $2, notes = $3, done_at = $4, updated_at = now() WHERE id = $1`,
+        [it.id, v, JSON.stringify([note].concat(it.notes || []).slice(0, 50)), doneAt]
+      );
+      result.added++;
     }
   } finally {
     lock.release();
@@ -353,8 +399,24 @@ async function processReplies() {
   return result;
 }
 
-// Everything the hourly cron does. Each part runs even if another fails.
+// Everything the hourly cron does. Each part runs even if another fails. Two runs never overlap:
+// a second one (a manual run during the scheduled one) stops at once.
+const HOURLY_LOCK = 734512001;
 async function runHourly() {
+  // A transaction-level lock, because Neon's pooled connections don't keep session locks.
+  // The lock ends with the transaction, even if the run crashes.
+  const c = await db.pool.connect();
+  try {
+    await c.query('BEGIN');
+    const got = await c.query('SELECT pg_try_advisory_xact_lock($1) AS ok', [HOURLY_LOCK]);
+    if (!got.rows[0].ok) return { skipped: true, reason: 'Another run is in progress' };
+    return await hourlyParts();
+  } finally {
+    await c.query('COMMIT').catch(() => {});
+    c.release();
+  }
+}
+async function hourlyParts() {
   const out = {};
   const part = async (name, fn) => {
     try {
