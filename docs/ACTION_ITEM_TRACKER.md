@@ -33,9 +33,16 @@
 
 The Action Item Tracker collects action items from each department's meeting, organises them in several views, and reminds every DRI (Directly Responsible Individual) each day about overdue and upcoming work.
 
-**Departments (default):** Sales, Product, Lender Side, HR / TA. An Admin plus can add, rename or remove departments.
+**Departments (default):** one per tab of the "Action Items" Google Sheet: Sales, Accelerate OPS, Product, Lender Management, Hiring Team, Finance Sync, Central Team, Central Team Adhoc. An Admin plus can add, rename or remove departments.
 
-**Default fields:** Action Item Topic, Creation Date, DRI, Completion Date, Status. An Admin plus can add custom fields of any type.
+**Default fields:** the sheet's columns: Review date, City, Business (DIY / Lending / DMP / Global), Topic, DRI, Central team DRI, ETA (Closure date), Status, Notes, Assigned by. The sheet's "Status Comments (DRI)" column is the item's status-note history. An Admin plus can add custom fields of any type.
+
+**Statuses (default):** Continuous task (Not Picked), WIP, Continuous task (Picked), Completed.
+- The **first** status means nobody has picked the item up yet. It is highlighted on the Overview and in the Tracker.
+- **Completed** is the done status.
+- **Continuous task (Picked)** is the *ongoing* status: the task runs continuously, so it never goes overdue.
+
+**Central team DRI:** the central-team person who follows up on an item. The Tracker and By DRI views can count and group by Central team DRI. Each day's reminder to a Central team DRI also lists the overdue or due-today items they follow up on.
 
 **Problems it solves:**
 - Action items from CEO and department meetings are scattered across sheets and chats
@@ -49,7 +56,13 @@ The Action Item Tracker collects action items from each department's meeting, or
 ### Capture
 - **Bulk upload** from `.xlsx`, `.xls`, `.csv` or `.tsv` files, or rows pasted directly from Excel or Google Sheets
 - **Automatic column matching.** For example, "Owner" maps to DRI and "Due Date" maps to Completion Date.
-- **One sheet per department** is supported: the sheet name is used as the department
+- **One sheet per department** is supported: the sheet name is used as the department (the longest matching department name wins)
+- **The whole "Action Items" workbook imports in one go** (download it as .xlsx):
+  - Meeting tabs become items.
+  - The "Email Mapping" tab (Name and Email columns) fills DRI contacts.
+  - The "Tracker" summary tab is skipped.
+  - "Status Comments (DRI)" becomes each item's first status note.
+  - Review dates in the future are flagged as likely typos.
 - **Duplicate skipping**, where a duplicate means the same department, topic and DRI
 - **DRI contacts** are captured from "DRI Email" and "DRI Phone" columns
 - **Manual add and edit** through a form generated from the current field list
@@ -57,7 +70,8 @@ The Action Item Tracker collects action items from each department's meeting, or
 ### Organise
 | View | What it shows |
 |---|---|
-| **Overview** | Counts for open, overdue, due today, due soon and closed in the last 7 days; progress per department; items needing attention; the DRIs with the most overdue items |
+| **Overview** | Counts for open, not picked up, overdue, due today, due soon and closed in the last 7 days; progress per department; items needing attention; the DRIs with the most overdue items |
+| **Tracker** | The sheet's Tracker tab: items per person and status, plus overdue and total columns. By DRI it is split per department; by Central team DRI it is one table. Select a number to open those items. |
 | **All items** | A table you can sort, filter (search, status, DRI, due bucket, department) and group by any dropdown, person, tag or date field. You can change status or department, or delete, for many items at once, and copy rows as CSV. |
 | **Board** | Kanban columns by status |
 | **By DRI** | One card per person listing their open items |
@@ -69,6 +83,7 @@ Every item falls into exactly one bucket, worked out in IST:
 | Bucket | Rule |
 |---|---|
 | Done | Status equals the configured "done" status |
+| Ongoing | Status equals the configured "ongoing" status (default: Continuous task (Picked)); never overdue |
 | Overdue | Completion Date is before today |
 | Due today | Completion Date is today |
 | Due soon | Within the next *N* days (default 3, configurable) |
@@ -98,7 +113,7 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 | Add / edit / delete tasks | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
 | Bulk upload | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
 | Bulk status / move / delete | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
-| Mark **Picked** / **Completed** + note | ✅ (any status) | ✅ (any status) | ✅ (any status) | ✅ only these two | ❌ |
+| Update status + note | ✅ (any status) | ✅ (any status) | ✅ (any status) | ✅ any except back to the first ("not picked") status | ❌ |
 | Reminders tab, DRI contacts | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
 | "Email all now" / "Send now" | ✅ | ✅ | ❌ | ❌ | ❌ |
 | **Fields & setup** (fields, departments, statuses) | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -108,7 +123,7 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 **Rules**
 - **Edit plus** must have at least one department.
 - **Edit** and **View** with no departments picked can see all departments.
-- An **Edit** user must write a note when marking a task Completed. The note is optional for Picked.
+- An **Edit** user must write a note when marking a task Completed. The note is optional for other statuses.
 - There must always be **at least one active Admin plus**. The server blocks demoting or deactivating the last one.
 - Role and department changes apply on the user's **next request**, because the server reloads the user on every call. Deactivating a user or resetting their password logs them out immediately.
 
@@ -305,7 +320,7 @@ Users who must change their password can only call `/auth/me`, `/auth/password` 
 | GET | `/data` | any | `{user, config, items (scoped to the user's departments), people, mailEnabled, today, lastReminderRun}` |
 | POST | `/items` | Admin plus, Admin, Edit plus (own depts) | `{dept, v, note?}` |
 | PUT | `/items/:id` | same | `{dept, v, note?}`; a status change adds a note entry |
-| PATCH | `/items/:id/status` | anyone allowed to update status | `{status, note?}`; Edit users can only use Picked or Completed, and need a note for Completed |
+| PATCH | `/items/:id/status` | anyone allowed to update status | `{status, note?}`; Edit users cannot move an item back to the first status, and need a note for Completed |
 | DELETE | `/items/:id` | Admin plus, Admin, Edit plus (own depts) | – |
 | POST | `/items/bulk` | same | `{items: [{dept, v}]}` (≤ 3000 per request) → `{inserted, rejected: [{row, error}]}` |
 | POST | `/items/bulk-delete` | same | `{ids}`; only deletes items the user may edit |
@@ -530,7 +545,7 @@ node scripts/create-admin.js email "Name" pass
 
 ### How it was tested
 - End-to-end in a real browser (Playwright + Chrome) against Postgres 16: login, forced password change, bulk upload, user creation, and each role's view.
-- Direct API checks of permissions: an Edit user deleting a task gets 403, changing config gets 403, and setting a status other than Picked or Completed gets 400; an Edit plus user creating a task outside their department gets 403; a View user changing status gets 403; a request without the CSRF header gets 403.
+- Direct API checks of permissions: an Edit user deleting a task gets 403, changing config gets 403, and moving an item back to the first status gets 400; an Edit plus user creating a task outside their department gets 403; a View user changing status gets 403; a request without the CSRF header gets 403.
 - Daily job: emails delivered to a local SMTP server; a second run the same day was skipped.
 
 ---

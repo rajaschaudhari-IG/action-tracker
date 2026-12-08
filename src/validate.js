@@ -56,13 +56,16 @@ function cleanConfig(input) {
     fields.push(field);
   }
   for (const d of Core.DEFAULT_CONFIG.fields) {
-    if (!keys.has(d.key)) fields.push(Core.clone(d));
+    // Built-in fields always exist; optional default fields stay deleted once removed.
+    if (d.builtin && !keys.has(d.key)) fields.push(Core.clone(d));
   }
   if (fields.length > 40) throw bad('At most 40 fields');
 
   const statusOpts = fields.find((f) => f.key === 'status').options;
   let doneStatus = str(input.doneStatus, 60);
   if (!statusOpts.includes(doneStatus)) doneStatus = statusOpts[statusOpts.length - 1];
+  let ongoingStatus = str(input.ongoingStatus, 60);
+  if (!statusOpts.includes(ongoingStatus) || ongoingStatus === doneStatus) ongoingStatus = '';
 
   let soonDays = parseInt(input.soonDays, 10);
   if (!Number.isFinite(soonDays) || soonDays < 0) soonDays = 3;
@@ -72,6 +75,7 @@ function cleanConfig(input) {
     departments,
     fields,
     doneStatus,
+    ongoingStatus,
     soonDays,
     sender: str(input.sender, 80) || 'PMO',
     includeLater: input.includeLater !== false
@@ -125,7 +129,7 @@ function cleanItem(body, cfg) {
     if (val === '' || (Array.isArray(val) && !val.length)) continue;
     v[f.key] = val;
   }
-  if (!v.topic) throw bad('Action Item Topic is required');
+  if (!v.topic) throw bad(`${(cfg.fields.find((f) => f.key === 'topic') || {}).label || 'Topic'} is required`);
   const statusField = cfg.fields.find((f) => f.key === 'status');
   if (!v.status) v.status = statusField.options[0];
   return { dept, v };

@@ -279,8 +279,8 @@ api.patch('/items/:id/status', auth, a(async (req, res) => {
   const status = V.str(req.body.status, 60);
   const opts = cfg.fields.find((f) => f.key === 'status').options;
   if (!opts.includes(status)) throw new HttpError(400, `"${status}" is not a status`);
-  if (!Core.canSetStatus(u, old.dept, status)) {
-    if (u.role === 'edit') throw new HttpError(400, 'You can only mark items Picked or Completed');
+  if (!Core.canSetStatus(u, old.dept, status, cfg)) {
+    if (u.role === 'edit') throw new HttpError(400, `Only an editor can move an item back to "${opts[0]}"`);
     throw deny();
   }
   const note = V.cleanNote(req.body.note);
@@ -323,16 +323,19 @@ api.post('/items/bulk', auth, need(Core.canEditAny), a(async (req, res) => {
       const k = dupKey(it.dept, it.v);
       if (seen.has(k)) { duplicates++; return; }
       seen.add(k);
-      rows.push({ dept: it.dept, v: it.v, done: it.v.status === cfg.doneStatus });
+      // An imported "Status Comments (DRI)" cell becomes the item's first status note.
+      const note = V.cleanNote(raw.note);
+      const notes = note ? [noteEntry(req.user, it.v.status, note)] : [];
+      rows.push({ dept: it.dept, v: it.v, notes, done: it.v.status === cfg.doneStatus });
     } catch (e) {
       rejected.push({ row: i + 1, error: e.message });
     }
   });
   if (rows.length) {
     await db.pool.query(
-      `INSERT INTO items (dept, v, done_at, created_by, updated_by)
-       SELECT x.dept, x.v, CASE WHEN x.done THEN now() END, $2, $2
-       FROM jsonb_to_recordset($1::jsonb) AS x(dept text, v jsonb, done boolean)`,
+      `INSERT INTO items (dept, v, notes, done_at, created_by, updated_by)
+       SELECT x.dept, x.v, x.notes, CASE WHEN x.done THEN now() END, $2, $2
+       FROM jsonb_to_recordset($1::jsonb) AS x(dept text, v jsonb, notes jsonb, done boolean)`,
       [JSON.stringify(rows), req.user.id]
     );
   }

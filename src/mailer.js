@@ -28,12 +28,15 @@ async function loadContext() {
   const items = (await db.pool.query('SELECT id, dept, v FROM items')).rows;
   const people = (await db.pool.query('SELECT key, name, email, phone FROM people')).rows;
   const users = (await db.pool.query('SELECT name, email FROM users WHERE active')).rows;
-  const emails = new Map();
+  // DRI contacts win over user accounts with the same name.
+  const contacts = people.filter((p) => p.email);
+  const have = new Set(contacts.map((p) => p.key));
   for (const u of users) {
     const k = Core.personKey(u.name);
-    if (k && !emails.has(k)) emails.set(k, u.email);
+    if (k && !have.has(k)) { have.add(k); contacts.push({ key: k, name: u.name, email: u.email }); }
   }
-  for (const p of people) if (p.email) emails.set(p.key, p.email); // DRI contacts win
+  // Sheet names are often first names only ("Rajas"), so match those too.
+  const emails = { get: (name) => (Core.matchPerson(name, contacts) || {}).email };
   return { cfg, items, emails };
 }
 
@@ -62,7 +65,7 @@ async function sendReminders({ names } = {}) {
   let sent = 0;
   let skipped = 0;
   for (const r of list) {
-    const to = emails.get(r.key);
+    const to = emails.get(r.name);
     if (!to) {
       skipped++;
       detail.push({ name: r.name, status: 'no_email' });
