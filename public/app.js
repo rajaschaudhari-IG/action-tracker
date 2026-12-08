@@ -158,8 +158,73 @@
     var first = $('#modal-root input, #modal-root select, #modal-root textarea');
     if (first) first.focus();
   }
-  function closeModal() { $('#modal-root').innerHTML = ''; }
-  function modalOpen() { return !!$('#modal-root .overlay'); }
+  // Closing plays a short exit; a modal opened meanwhile replaces the closing one at once.
+  function closeModal() {
+    var o = $('#modal-root .overlay:not(.closing)');
+    if (!o) return;
+    if (calm()) { o.remove(); return; }
+    o.classList.add('closing');
+    setTimeout(function () { if (o.parentNode) o.remove(); }, 160);
+  }
+  function modalOpen() { return !!$('#modal-root .overlay:not(.closing)'); }
+
+  /* ================= motion ================= */
+  function calm() { return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); }
+  var lastView = null, flashId = null;
+
+  // One highlight glides from the previous nav item to the current one.
+  function placeNavMarker(from) {
+    var list = $('.navlist'), on = $('.nav.on'), mark = $('.nav-mark');
+    if (!list || !on || !mark) return;
+    var to = { x: on.offsetLeft, y: on.offsetTop, w: on.offsetWidth, h: on.offsetHeight };
+    var set = function (r) {
+      mark.style.width = r.w + 'px'; mark.style.height = r.h + 'px';
+      mark.style.transform = 'translate(' + r.x + 'px,' + r.y + 'px)';
+    };
+    list.classList.add('marked');
+    mark.classList.add('still');
+    var glide = from && !calm() && (from.x !== to.x || from.y !== to.y);
+    set(glide ? from : to);
+    void mark.offsetWidth;
+    mark.classList.remove('still');
+    if (glide) set(to);
+    // On phones the nav is a scrolling row: keep the current page in view.
+    if (list.scrollWidth > list.clientWidth + 1) {
+      var left = Math.max(0, to.x - (list.clientWidth - to.w) / 2);
+      if (glide) list.scrollTo({ left: left, behavior: 'smooth' }); else list.scrollLeft = left;
+    }
+  }
+  function navMarkerRect() {
+    var m = $('.nav-mark');
+    if (!m || !m.style.transform) return null;
+    var xy = m.style.transform.match(/-?[\d.]+/g) || [0, 0];
+    return { x: +xy[0], y: +xy[1], w: m.offsetWidth, h: m.offsetHeight };
+  }
+  window.addEventListener('resize', function () { placeNavMarker(null); });
+
+  // Overview numbers count up when the page is opened, not on every refresh.
+  function countUp() {
+    if (calm()) return;
+    $$('.stat b').forEach(function (b) {
+      var end = parseInt(b.textContent, 10);
+      if (!(end > 0)) return;
+      var t0 = performance.now(), dur = 520;
+      (function tick(now) {
+        var p = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(2, -10 * p);
+        b.textContent = p >= 1 ? end : Math.round(end * e);
+        if (p < 1 && b.isConnected) requestAnimationFrame(tick);
+      })(t0);
+    });
+  }
+  // The row, card or list entry that just changed glows once.
+  function flashUpdated() {
+    if (!flashId) return;
+    var id = flashId; flashId = null;
+    $$('[data-id="' + id + '"]').forEach(function (el) {
+      var host = el.closest('tr, .kcard, .list-row') || el;
+      host.classList.remove('flash'); void host.offsetWidth; host.classList.add('flash');
+    });
+  }
 
   /* ================= data ================= */
   function loadData() {
@@ -258,19 +323,28 @@
 
     var body = ({ overview: viewOverview, tracker: viewTracker, items: viewItems, board: viewBoard, dri: viewDRI, reminders: viewReminders,
       upload: viewUpload, setup: viewSetup, users: viewUsers })[S.view]();
+    var entering = S.view !== lastView, from = navMarkerRect(), scrollY = window.scrollY, navLeft = ($('.navlist') || {}).scrollLeft || 0;
+    lastView = S.view;
 
     $('#app').innerHTML =
       '<div class="shell"><nav class="side" aria-label="Main"><div class="brand">' + logo() + 'Action Item Tracker</div>' +
-      '<div class="navlist">' + vs.map(function (x) {
+      '<div class="navlist"><span class="nav-mark" aria-hidden="true"></span>' + vs.map(function (x) {
         return '<button class="nav' + (x[0] === S.view ? ' on' : '') + '" data-act="nav" data-v="' + x[0] + '"' +
           (x[0] === S.view ? ' aria-current="page"' : '') + '>' + icon(x[0]) + '<span>' + esc(x[1]) + '</span></button>';
       }).join('') + '</div>' +
       '<div class="me"><div class="who"><b>' + esc(S.user.name) + '</b><span>' + esc(C.ROLE_LABELS[S.user.role]) + '</span></div>' +
       '<button class="iconbtn" data-act="chpw" title="Change password" aria-label="Change password">' + icon('key') + '</button>' +
       '<button class="iconbtn" data-act="logout" title="Log out" aria-label="Log out">' + icon('logout') + '</button></div></nav>' +
-      '<main class="main">' + body + '</main></div>';
+      '<main class="main' + (entering ? ' enter' : '') + '">' + body + '</main></div>';
 
-    $$('[data-w]').forEach(function (el) { el.style.width = Math.max(0, Math.min(100, +el.getAttribute('data-w'))) + '%'; });
+    if (navLeft) $('.navlist').scrollLeft = navLeft;
+    placeNavMarker(entering ? from : null);
+    if (entering) { window.scrollTo(0, 0); if (S.view === 'overview') countUp(); }
+    else if (window.scrollY !== scrollY) window.scrollTo(0, scrollY);
+    // Bars grow from zero when the page is opened; later refreshes draw them at once.
+    var bars = $$('[data-w]'), setW = function () { bars.forEach(function (el) { el.style.width = Math.max(0, Math.min(100, +el.getAttribute('data-w'))) + '%'; }); };
+    if (entering && !calm()) requestAnimationFrame(function () { requestAnimationFrame(setW); }); else setW();
+    flashUpdated();
     if (focusId) {
       var el = document.getElementById(focusId);
       if (el) { el.focus(); if (caret != null && el.setSelectionRange) try { el.setSelectionRange(caret, caret); } catch (e) { /* ignore */ } }
@@ -837,7 +911,7 @@
     if (C.countWords(note) > 500) { err.textContent = 'Notes are limited to 500 words'; return; }
     var body = { dept: form.dept.value, v: readFormValues(form), note: note };
     var p = id ? api('PUT', '/items/' + id, body) : api('POST', '/items', body);
-    p.then(function () { closeModal(); toast(id ? 'Saved' : 'Item added'); return refresh(); })
+    p.then(function (d) { flashId = id || (d && d.item && d.item.id); closeModal(); toast(id ? 'Saved' : 'Item added'); return refresh(); })
       .catch(function (e) { err.textContent = e.message; });
   }
 
@@ -863,7 +937,7 @@
     if (C.countWords(note) > 500) { err.textContent = 'Notes are limited to 500 words'; return; }
     if (S.user.role === 'edit' && status === S.cfg.doneStatus && !note) { err.textContent = 'Add a note when marking an item ' + S.cfg.doneStatus; return; }
     api('PATCH', '/items/' + form.getAttribute('data-id') + '/status', { status: status, note: note })
-      .then(function () { closeModal(); toast('Status updated'); return refresh(); })
+      .then(function () { flashId = form.getAttribute('data-id'); closeModal(); toast('Status updated'); return refresh(); })
       .catch(function (e) { err.textContent = e.message; });
   }
 
@@ -1726,6 +1800,7 @@
     var card = e.target.closest && e.target.closest('.kcard');
     if (!card) return;
     dragId = card.getAttribute('data-id');
+    requestAnimationFrame(function () { card.classList.add('dragging'); });
     e.dataTransfer.effectAllowed = 'move';
     try { e.dataTransfer.setData('text/plain', dragId); } catch (x) { /* ignore */ }
   });
@@ -1746,9 +1821,12 @@
     if (!it || it.v.status === status) return;
     if (!C.canSetStatus(S.user, it.dept, status, S.cfg)) return toast('Only an editor can move an item back to ' + statusOptions()[0]);
     if (S.user.role === 'edit') return openStatus(id, status); // Edit users add a note
-    api('PATCH', '/items/' + id + '/status', { status: status, note: '' }).then(function () { toast('Moved to ' + status); return refresh(); }).catch(fail);
+    api('PATCH', '/items/' + id + '/status', { status: status, note: '' }).then(function () { flashId = id; toast('Moved to ' + status); return refresh(); }).catch(fail);
   });
-  document.addEventListener('dragend', function () { dragId = null; $$('.col.drop').forEach(function (c) { c.classList.remove('drop'); }); });
+  document.addEventListener('dragend', function () {
+    dragId = null;
+    $$('.col.drop, .kcard.dragging').forEach(function (c) { c.classList.remove('drop', 'dragging'); });
+  });
 
   // Pick up changes from other users every 30 s when idle.
   setInterval(function () {
