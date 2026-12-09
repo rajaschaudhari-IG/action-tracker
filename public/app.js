@@ -74,6 +74,8 @@
     mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
     chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
     send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+    eyeoff: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
     key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
     logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
     light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
@@ -271,14 +273,22 @@
     });
   }
 
+  // A password box with a button that shows or hides what was typed.
+  function pwField(label, name, auto, extra) {
+    return '<label class="f"><span>' + label + '</span><span class="pw">' +
+      '<input type="password" name="' + name + '" autocomplete="' + auto + '"' + (extra || '') + ' required>' +
+      '<button class="iconbtn eye" type="button" data-act="showpw" aria-label="Show password" aria-pressed="false" title="Show password">' + icon('eye') + '</button>' +
+      '</span></label>';
+  }
+
   function renderLogin(msg) {
     $('#app').innerHTML =
       '<form class="card login" data-form="login">' +
       '<div class="brand">' + logo() + 'Action Item Tracker</div>' +
       '<h1>Log in</h1><p class="muted">Action items from every department meeting, with a DRI and a date</p>' +
       '<label class="f"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>' +
-      '<label class="f"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>' +
-      '<div class="err">' + esc(msg || '') + '</div>' +
+      pwField('Password', 'password', 'current-password') +
+      '<div class="err" role="alert">' + esc(msg || '') + '</div>' +
       '<button class="btn primary" type="submit">Log in</button>' +
       '<p class="muted small">Forgot your password? Ask an Admin plus to reset it.</p></form>';
     var e = $('input[name=email]'); if (e) e.focus();
@@ -288,10 +298,10 @@
     var html = '<form class="card login" data-form="password">' +
       '<h1>' + (forced ? 'Set your password' : 'Change password') + '</h1>' +
       (forced ? '<p class="muted">You are using a temporary password. Choose your own to continue.</p>' : '') +
-      '<label class="f"><span>Current password</span><input type="password" name="current" autocomplete="current-password" required></label>' +
-      '<label class="f"><span>New password (8+ characters)</span><input type="password" name="next" minlength="8" autocomplete="new-password" required></label>' +
-      '<label class="f"><span>Repeat new password</span><input type="password" name="again" minlength="8" autocomplete="new-password" required></label>' +
-      '<div class="err"></div><div class="row"><button class="btn primary" type="submit">Save password</button>' +
+      pwField('Current password', 'current', 'current-password') +
+      pwField('New password (8+ characters)', 'next', 'new-password', ' minlength="8"') +
+      pwField('Repeat new password', 'again', 'new-password', ' minlength="8"') +
+      '<div class="err" role="alert"></div><div class="row"><button class="btn primary" type="submit">Save password</button>' +
       (forced ? '<button class="btn" type="button" data-act="logout">Log out</button>' : '<button class="btn" type="button" data-act="close">Cancel</button>') +
       '</div></form>';
     if (forced) $('#app').innerHTML = html;
@@ -300,14 +310,20 @@
 
   var FORMS = {
     login: function (form) {
-      var err = $('.err', form);
+      var err = $('.err', form), btn = $('button[type=submit]', form);
+      if (btn.disabled) return;
       err.textContent = '';
+      btn.disabled = true; btn.textContent = 'Logging in…';
+      // The free server sleeps when idle and can take up to a minute to wake: say so instead of looking stuck.
+      var slow = setTimeout(function () { btn.textContent = 'Waking the server, up to a minute…'; }, 4000);
+      var done = function () { clearTimeout(slow); btn.disabled = false; btn.textContent = 'Log in'; };
       api('POST', '/auth/login', { email: form.email.value, password: form.password.value }).then(function (d) {
+        clearTimeout(slow);
         setToken(d.token);
         S.user = d.user;
         if (S.user.mustChangePassword) return renderChangePassword(true);
         return refresh();
-      }).catch(function (e) { err.textContent = e.message; });
+      }).catch(function (e) { done(); err.textContent = e.message; });
     },
     password: function (form) {
       var err = $('.err', form);
@@ -1634,6 +1650,15 @@
     },
     logout: function () { api('POST', '/auth/logout').catch(function () {}).then(function () { setToken(''); S.user = null; S.users = null; S.draft = null; renderLogin(); }); },
     chpw: function () { renderChangePassword(false); },
+    showpw: function (el) {
+      var input = el.parentNode.querySelector('input'), show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      el.setAttribute('aria-pressed', String(show));
+      el.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      el.title = show ? 'Hide password' : 'Show password';
+      el.innerHTML = icon(show ? 'eyeoff' : 'eye');
+      input.focus();
+    },
     nav: function (el) { S.view = el.getAttribute('data-v'); S.sel = {}; render(); window.scrollTo(0, 0); },
     gobucket: function (el) { S.f = narrow({ bucket: el.getAttribute('data-b') || 'open' }); S.view = 'items'; render(); },
     godri: function (el) { S.f = narrow({ dri: C.personKey(el.getAttribute('data-name')), bucket: 'open' }); S.view = 'items'; render(); },
