@@ -37,6 +37,19 @@ function relay() {
     if (failed.length) break;
   }
   console.log('Sent ' + total + ' email(s)');
+  try { labelTracker(); } catch (e) { console.log('Labelling skipped: ' + e.message); }
+}
+
+// Puts tracker emails (sent ones and the replies to them) under the "Action tracker" label.
+// Only adds a label: nothing is moved, archived or deleted.
+function labelTracker() {
+  var label = GmailApp.getUserLabelByName('Action tracker') || GmailApp.createLabel('Action tracker');
+  // Gmail search ignores "[#", so take this account's recent conversations and keep the tagged ones.
+  var threads = GmailApp.search('from:me newer_than:2d', 0, 300).filter(function (t) {
+    return /\[#([0-9a-f]{8}|review)\]/i.test(t.getFirstMessageSubject());
+  });
+  if (threads.length) label.addToThreads(threads);
+  console.log('Labelled ' + threads.length + ' thread(s)');
 }
 
 // The free tracker sleeps when idle and takes up to a minute to wake, so retry a few times.
