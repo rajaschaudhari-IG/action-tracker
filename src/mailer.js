@@ -6,21 +6,61 @@ const db = require('./db');
 const TZ = process.env.APP_TIMEZONE || 'Asia/Kolkata';
 
 let transporter = null;
+const RELAY = String(process.env.MAIL_RELAY_URL || '').trim();
 function mailEnabled() {
-  return !!(process.env.SMTP_USER && process.env.SMTP_PASS);
+  return !!(process.env.SMTP_USER && (RELAY ? process.env.MAIL_RELAY_SECRET : process.env.SMTP_PASS));
 }
 function getTransporter() {
   if (!mailEnabled()) return null;
   if (!transporter) {
-    const port = parseInt(process.env.SMTP_PORT || '465', 10);
-    transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST || 'smtp.gmail.com',
-      port,
-      secure: port === 465,
-      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
-    });
+    if (RELAY) {
+      transporter = relayTransport();
+    } else {
+      const port = parseInt(process.env.SMTP_PORT || '465', 10);
+      transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST || 'smtp.gmail.com',
+        port,
+        secure: port === 465,
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+        // Fail fast if the host blocks mail ports, instead of hanging for minutes per email.
+        connectionTimeout: 20000,
+        greetingTimeout: 15000,
+        socketTimeout: 30000
+      });
+    }
   }
   return transporter;
+}
+
+// Render's free plan blocks outgoing SMTP. MAIL_RELAY_URL points to a Google Apps Script web app
+// (docs/mail-relay.gs) in the sending account, which sends each email over HTTPS with GmailApp.
+// MAIL_RELAY_SECRET is a shared secret the script checks.
+function relayTransport() {
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(RELAY)) {
+    throw new Error('MAIL_RELAY_URL must be a https://script.google.com/macros/s/.../exec address');
+  }
+  return {
+    async sendMail(m) {
+      const r = await fetch(RELAY, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          secret: process.env.MAIL_RELAY_SECRET,
+          to: m.to,
+          subject: m.subject,
+          text: m.text,
+          name: m.from && typeof m.from === 'object' ? m.from.name : undefined,
+          replyTo: m.replyTo
+        }),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(30000)
+      });
+      let d = null;
+      try { d = JSON.parse(await r.text()); } catch (e) { /* not JSON: an error page */ }
+      if (!d) throw new Error(`Mail relay answered HTTP ${r.status}; check the web app is deployed for "Anyone"`);
+      if (!d.ok) throw new Error(`Mail relay: ${String(d.error || 'failed').slice(0, 200)}`);
+    }
+  };
 }
 
 // An object, so nodemailer encodes the name and nothing in it can add another header or address.

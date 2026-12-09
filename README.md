@@ -152,6 +152,7 @@ Set on Render (production) or in `.env` (local). See [`.env.example`](.env.examp
 | `CRON_SECRET` | optional | Shared secret alternative for calling the cron endpoints |
 | `SMTP_USER`, `SMTP_PASS` | for email | Gmail address and App Password; also used to read replies |
 | `SMTP_HOST`, `SMTP_PORT`, `MAIL_FROM` | optional | Another SMTP server or sender name |
+| `MAIL_RELAY_URL`, `MAIL_RELAY_SECRET` | on Render free | Send through a Google Apps Script web app ([docs/mail-relay.gs](docs/mail-relay.gs)), because Render's free plan blocks SMTP. `SMTP_USER` stays the sending address; `SMTP_PASS` is then only used to read replies |
 | `MAIL_ALLOWED_DOMAINS` | optional | e.g. `company.com`: contacts may only have emails in these domains |
 | `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASS` | optional | Read replies from a different inbox |
 | `IMAP_AUTHSERV_ID` | optional | Server whose `Authentication-Results` are trusted; defaults to `mx.google.com` |
