@@ -221,7 +221,8 @@ action-tracker/
 │   ├── server.js        Express app: middleware, auth, all API routes, static hosting, error handler
 │   ├── db.js            pg pool, schema (auto-created at startup), config get/save, version-2 config migration, first-admin bootstrap
 │   ├── validate.js      Cleans config (including email rules), items, notes and contacts; HttpError
-│   └── mailer.js        Daily digest, per-task emails (collated per review), the outbox for the relay, reading replies over IMAP, and the hourly run (runHourly)
+│   ├── mailer.js        Daily digest, per-task emails (collated per review), the outbox for the relay, reading replies over IMAP, and the hourly run (runHourly)
+│   └── mailhtml.js      HTML template for every email: green header with a yellow stripe, a card per task coloured by ETA, a reply-help box and an "Open the tracker" button
 ├── shared/
 │   └── core.js          Roles, permissions, default config, dates, due buckets, reminder text (works in browser and Node)
 ├── public/
@@ -313,6 +314,7 @@ Used when `MAIL_RELAY_SECRET` is set.
 |---|---|
 | id | BIGSERIAL PK |
 | to_addr, subject, body | the email, plain text |
+| html | the same email as themed HTML (see src/mailhtml.js); Gmail shows this one |
 | from_name, reply_to | sender name (the "Signed as" setting) and Reply-To (`SMTP_USER`) |
 | created_at | when it was queued; rows older than 30 days are deleted |
 | claimed_at | when the script last took it; offered again if not reported within 20 minutes |
@@ -532,7 +534,7 @@ The code is in `docs/mail-relay.gs`; the live copy is the Apps Script project **
 | Part | What it does |
 |---|---|
 | `setup()` | Run once by hand. Replaces any old trigger with an hourly time trigger for `relay`, then runs `relay` |
-| `relay()` | Calls `POST /api/relay/claim` and gets up to 40 emails. Sends each with `GmailApp.sendEmail(to, subject, text, {name, replyTo})`. Reports sent and failed ids to `POST /api/relay/done`. Repeats until the queue is empty or 4 minutes have passed, then labels the threads |
+| `relay()` | Calls `POST /api/relay/claim` and gets up to 40 emails. Sends each with `GmailApp.sendEmail(to, subject, text, {name, replyTo, htmlBody})`. Reports sent and failed ids to `POST /api/relay/done`. Repeats until the queue is empty or 4 minutes have passed, then labels the threads |
 | `labelTracker()` | Adds the Gmail label **Action tracker** to tagged threads (`[#xxxxxxxx]` or `[#review]` in the subject) sent from the account in the last 2 days. It only adds a label: nothing is moved, archived or deleted |
 | `call()` | Sends a request to the API with `Authorization: Bearer <RELAY_SECRET>`. Retries 4 times, 20 seconds apart, while the free service wakes, and stops with a clear message on a 401 |
 

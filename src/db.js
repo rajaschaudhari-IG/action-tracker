@@ -90,6 +90,8 @@ CREATE TABLE IF NOT EXISTS mail_outbox (
   sent_at TIMESTAMPTZ,
   error TEXT
 );
+-- The HTML version of the email (older rows have text only).
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS html TEXT;
 CREATE TABLE IF NOT EXISTS session (
   sid VARCHAR NOT NULL PRIMARY KEY,
   sess JSON NOT NULL,

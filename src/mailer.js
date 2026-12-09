@@ -12,6 +12,13 @@
 const nodemailer = require('nodemailer');
 const Core = require('../shared/core');
 const db = require('./db');
+const Html = require('./mailhtml');
+
+// The plain-text part loses its emoji: Gmail's Apps Script turns them into "??????".
+// (The HTML part, which is what people see, uses coloured dots instead.)
+function plain(text) {
+  return String(text || '').replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{23E9}-\u{23FA}]️?\s?/gu, '');
+}
 
 const TZ = process.env.APP_TIMEZONE || 'Asia/Kolkata';
 
@@ -50,8 +57,8 @@ function outboxTransport() {
   return {
     async sendMail(m) {
       await db.pool.query(
-        `INSERT INTO mail_outbox (to_addr, subject, body, from_name, reply_to) VALUES ($1, $2, $3, $4, $5)`,
-        [String(m.to), String(m.subject || ''), String(m.text || ''),
+        `INSERT INTO mail_outbox (to_addr, subject, body, html, from_name, reply_to) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [String(m.to), String(m.subject || ''), String(m.text || ''), m.html ? String(m.html) : null,
           m.from && typeof m.from === 'object' ? m.from.name : null, m.replyTo || null]
       );
     }
@@ -67,9 +74,10 @@ async function claimOutbox(limit = 40) {
      WHERE id IN (SELECT id FROM mail_outbox
        WHERE sent_at IS NULL AND attempts < 5 AND (claimed_at IS NULL OR claimed_at < now() - interval '20 minutes')
        ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-     RETURNING id, to_addr, subject, body, from_name, reply_to`, [limit]);
+     RETURNING id, to_addr, subject, body, html, from_name, reply_to`, [limit]);
   return r.rows.sort((a, b) => a.id - b.id).map((x) => ({
-    id: String(x.id), to: x.to_addr, subject: x.subject, text: x.body, name: x.from_name, replyTo: x.reply_to
+    id: String(x.id), to: x.to_addr, subject: x.subject, text: x.body, html: x.html || undefined,
+    name: x.from_name, replyTo: x.reply_to
   }));
 }
 async function finishOutbox(sent, failed) {
@@ -151,7 +159,7 @@ async function sendReminders({ names } = {}) {
     }
     const msg = Core.reminderText(r, cfg, today, appUrl);
     try {
-      await t.sendMail({ from, to, subject: msg.subject, text: msg.body });
+      await t.sendMail({ from, to, subject: msg.subject, text: plain(msg.body), html: Html.reminderHtml(r, cfg, today, appUrl) });
       sent++;
       detail.push({ name: r.name, email: to, status: 'sent' });
     } catch (err) {
@@ -228,26 +236,30 @@ function taskMailText(rule, it, cfg, today, appUrl, name) {
     subject = `Due ${when}: ${v.topic}`;
     lead = `This action item is due ${when} (${Core.fmtLong(v.due)}).`;
   }
-  const lines = [
-    `Hi ${String(name || '').trim().split(/\s+/)[0] || 'there'},`, '', lead, '',
-    `${label('topic', 'Topic')}: ${v.topic}`,
-    `Department: ${it.dept}`,
-    v.f_city ? `${label('f_city', 'City')}: ${v.f_city}` : null,
-    v.f_business ? `${label('f_business', 'Business')}: ${v.f_business}` : null,
-    `${label('due', 'ETA')}: ${Core.isISODate(v.due) ? Core.fmtLong(v.due) : 'not set'}`,
-    `Status: ${v.status || ''}`,
-    v.central ? `${label('central', 'Central team DRI')}: ${v.central}` : null,
-    v.f_assigned ? `${label('f_assigned', 'Assigned by')}: ${v.f_assigned}` : null,
-    '',
+  const rows = [
+    [label('topic', 'Topic'), v.topic],
+    ['Department', it.dept],
+    v.f_city ? [label('f_city', 'City'), v.f_city] : null,
+    v.f_business ? [label('f_business', 'Business'), v.f_business] : null,
+    [label('due', 'ETA'), Core.isISODate(v.due) ? Core.fmtLong(v.due) : 'not set'],
+    ['Status', v.status || ''],
+    v.central ? [label('central', 'Central team DRI'), v.central] : null,
+    v.f_assigned ? [label('f_assigned', 'Assigned by'), v.f_assigned] : null
+  ].filter(Boolean);
+  const help = [
     rule.type === 'after'
       ? 'Please pick it up and update its status in the tracker.'
       : 'Please update the status, or share a revised ETA if it is at risk.',
     'You can also just reply to this email: your reply is added to the task as a status note.',
-    `To change the status too, start your reply with a line like "Status: ${Core.statusOptions(cfg)[1] || 'Picked'}".`,
-    '', 'Thanks,', cfg.sender || 'PMO'
-  ].filter((l) => l !== null);
+    'To change the status too, start your reply with a line like:'
+  ];
+  const example = `Status: ${Core.statusOptions(cfg)[1] || 'Picked'}`;
+  const lines = [`Hi ${String(name || '').trim().split(/\s+/)[0] || 'there'},`, '', lead, '']
+    .concat(rows.map(([k, val]) => `${k}: ${val}`), [''], help.slice(0, 2),
+      [`To change the status too, start your reply with a line like "${example}".`], ['', 'Thanks,', cfg.sender || 'PMO']);
   if (appUrl) lines.push('', `Open the tracker: ${appUrl}`);
-  return { subject: `${subject} ${itemTag(it.id)}`, body: lines.join('\n') };
+  const html = Html.taskHtml({ lead, it, rows: rows.filter((r) => r[0] !== label('topic', 'Topic')), help, example, name, cfg, today, appUrl });
+  return { subject: `${subject} ${itemTag(it.id)}`, body: lines.join('\n'), html };
 }
 
 function ruleKind(rule) { return `${rule.type}:${rule.n}`; }
@@ -316,17 +328,24 @@ function groupMailText(rule, list, cfg, today, appUrl, name, review) {
   });
   const by = list.every((it) => it.v.f_assigned === list[0].v.f_assigned) ? list[0].v.f_assigned : '';
   if (by) lines.push(`${label('f_assigned', 'Assigned by')}: ${by}`, '');
+  const first = rule.type === 'after'
+    ? 'Please pick these up and update their status in the tracker.'
+    : 'Please update the status, or share a revised ETA for any that are at risk.';
+  const example = `#${String(list[0].id).slice(0, 8)} ${Core.statusOptions(cfg)[1] || 'Picked'} - started on this`;
   lines.push(
-    rule.type === 'after'
-      ? 'Please pick these up and update their status in the tracker.'
-      : 'Please update the status, or share a revised ETA for any that are at risk.',
+    first,
     'You can also reply to this email with one line per task: its tag, then a status and/or a note, e.g.',
-    `   #${String(list[0].id).slice(0, 8)} ${Core.statusOptions(cfg)[1] || 'Picked'} - started on this`,
+    `   ${example}`,
     'Each line is added to that task as a status note.',
     '', 'Thanks,', cfg.sender || 'PMO'
   );
   if (appUrl) lines.push('', `Open the tracker: ${appUrl}`);
-  return { subject: `${subject} ${REVIEW_TAG}`, body: lines.join('\n') };
+  const html = Html.groupHtml({
+    lead, list, showDept: depts.length > 1, name, cfg, today, appUrl, example,
+    footRows: by ? [[label('f_assigned', 'Assigned by'), by]] : [],
+    help: [first, 'You can also reply to this email with one line per task: its tag (shown on each card), then a status and/or a note. Each line is added to that task as a status note. For example:']
+  });
+  return { subject: `${subject} ${REVIEW_TAG}`, body: lines.join('\n'), html };
 }
 
 async function runTaskMails() {
@@ -396,7 +415,7 @@ async function runTaskMails() {
       ? taskMailText(g.rule, g.list[0], cfg, today, appUrl, g.name)
       : groupMailText(g.rule, g.list, cfg, today, appUrl, g.name, g.review);
     try {
-      await t.sendMail({ from, to: g.to, replyTo: process.env.SMTP_USER, subject: msg.subject, text: msg.body });
+      await t.sendMail({ from, to: g.to, replyTo: process.env.SMTP_USER, subject: msg.subject, text: plain(msg.body), html: msg.html });
       sent++;
       g.jobs.forEach((j) => { j.sent = true; });
       detail.push({ kind: g.kind, name: g.name, email: g.to, items: g.list.length, status: 'sent' });

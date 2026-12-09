@@ -27,6 +27,7 @@ function relay() {
       var opts = {};
       if (m.name) opts.name = m.name;
       if (m.replyTo) opts.replyTo = m.replyTo;
+      if (m.html) opts.htmlBody = m.html; // the themed email; m.text stays as the plain-text part
       try {
         GmailApp.sendEmail(m.to, m.subject, m.text, opts);
         sent.push(m.id);

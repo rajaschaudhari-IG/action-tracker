@@ -109,7 +109,7 @@ Everything runs on free plans: GitHub Pages, Render, Neon, GitHub Actions, and G
 2. The API reads unread replies in the `SMTP_USER` inbox over IMAP (port 993, not blocked) and adds them to tasks.
 3. It works out which task emails are due from the rules in **Fields & setup → Reminders**, groups them per DRI and review date, and puts them in `mail_outbox`. It records each one in `item_mails`, so nothing is sent twice.
 4. On digest days, once the chosen hour has passed, it queues one digest per DRI and records the day in `reminder_runs`.
-5. About once an hour, the Apps Script's time trigger runs `relay()`. It calls `POST /api/relay/claim` with `MAIL_RELAY_SECRET` and gets up to 40 emails. It sends each with `GmailApp.sendEmail` (sender name and Reply-To included) and reports which were sent or failed with `POST /api/relay/done`. It repeats until the queue is empty or 4 minutes have passed.
+5. About once an hour, the Apps Script's time trigger runs `relay()`. It calls `POST /api/relay/claim` with `MAIL_RELAY_SECRET` and gets up to 40 emails. It sends each with `GmailApp.sendEmail` (sender name, Reply-To and the HTML version included) and reports which were sent or failed with `POST /api/relay/done`. It repeats until the queue is empty or 4 minutes have passed.
 6. The script then adds the Gmail label **Action tracker** to the tracker's threads (sent emails and replies). It only adds a label; nothing is moved, archived or deleted.
 
 So an email goes out within about an hour of when it is due (up to two in the worst case).
@@ -153,6 +153,7 @@ src/
   db.js             Postgres pool, schema (auto-created), config upgrades, first admin
   validate.js       Validation for config, items, notes, people and passwords
   mailer.js         Task emails, digest, outbox for the relay, reading replies over IMAP, the hourly run
+  mailhtml.js       The HTML email template (green header, a card per task, colour-coded ETA); text stays as a fallback
 shared/core.js      Roles, permissions, default config, due buckets, email text (browser + Node)
 public/
   index.html        Page shell and Content Security Policy
