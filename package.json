@@ -14,7 +14,7 @@
     "check": "node --check src/server.js && node --check src/db.js && node --check src/mailer.js && node --check src/mailhtml.js && node --check src/validate.js && node --check shared/core.js && node --check public/app.js && node --check public/theme.js && node --check scripts/create-admin.js && node --check scripts/send-reminders.js"
   },
   "dependencies": {
-    "bcryptjs": "^2.4.3",
+    "bcryptjs": "^3.0.3",
     "dotenv": "^16.4.5",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
