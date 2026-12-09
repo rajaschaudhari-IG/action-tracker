@@ -1,4 +1,14 @@
 'use strict';
+// All email. Called by the hourly job (runHourly), the manual digest workflow (runDaily) and the
+// Reminders tab (sendReminders).
+//   Task emails (runTaskMails): the rules in Fields & setup → Reminders decide which emails are due;
+//     they are grouped per DRI, rule and review date, so a meeting's tasks go out in one email.
+//     item_mails records each one so nothing is sent twice.
+//   Digest (runDaily): one email per DRI on digest days, once the digest hour has passed.
+//   Sending: with MAIL_RELAY_SECRET set, emails go into mail_outbox and the Apps Script relay
+//     (docs/mail-relay.gs) sends them from the Gmail account; otherwise nodemailer sends over SMTP.
+//   Replies (processReplies): reads tagged, unread replies over IMAP and adds them to their tasks,
+//     only from verified senders who own the task. It marks them read; it never deletes email.
 const nodemailer = require('nodemailer');
 const Core = require('../shared/core');
 const db = require('./db');

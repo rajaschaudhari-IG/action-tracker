@@ -1,4 +1,7 @@
-/* Action Item Tracker: single-page app. No build step. */
+/* Action Item Tracker: the whole single-page app, plain JavaScript with no build step.
+ * Login, the views (Overview, Tracker, All items, Board, By DRI, Reminders), the task editor
+ * (DRI fields are a dropdown of users), filters, bulk upload (SheetJS parses Excel here), Fields & setup
+ * and Users & roles. It talks to the API in src/server.js; shared/core.js gives it the same rules. */
 (function () {
   'use strict';
   var C = window.Core;

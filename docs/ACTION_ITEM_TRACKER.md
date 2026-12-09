@@ -1,9 +1,11 @@
 # Action Item Tracker: Full Software Documentation
 
 **Owner:** Program Manager (CEO meetings)
-**Version:** 1.0
-**Stack:** Node.js 22 + Express · PostgreSQL (Neon) · Vanilla JS single-page app
-**Hosting:** GitHub Pages (frontend) + Render Free (API) + Neon Free (database) + GitHub Actions (hourly email job and Pages deploy) + Gmail (SMTP to send, IMAP to read replies). Every part is free and none of it expires.
+**Version:** 1.1 (December 2026)
+**Stack:** Node.js 22 + Express · PostgreSQL (Neon) · Vanilla JS single-page app · Google Apps Script
+**Hosting:** GitHub Pages (frontend) + Render Free (API) + Neon Free (database) + GitHub Actions (hourly email job and Pages deploy) + Google Apps Script in the sending account (sends the emails with Gmail) + Gmail IMAP (reads replies). Every part is free and none of it expires.
+
+**Live:** frontend https://rajaschaudhari-ig.github.io/action-tracker/ · API https://action-tracker-lvwv.onrender.com · emails sent from rajas.chaudhari@impactguru.com.
 
 ---
 
@@ -73,6 +75,7 @@ The Action Item Tracker collects action items from each department's meeting, or
 - **City spellings** like Bengaluru, Bombay or Gurgaon are mapped to the City options (see §9)
 - **New-task emails are off for uploads** unless you tick "Email each DRI about these as new tasks", so moving the sheet over doesn't email everyone. ETA emails still apply.
 - **Manual add and edit** through a form generated from the current field list
+- **DRI and Central team DRI are a dropdown** of the app's active users, shown by full name. Pick several to share a task; each shows as a chip with a remove (×) button. An older value that isn't a user's exact name (e.g. a first name from an upload) is matched to the right user when the form opens, or kept as it is
 
 ### Organise
 | View | What it shows |
@@ -111,7 +114,8 @@ Every item falls into exactly one bucket, worked out in IST:
 ### Reminders
 - Fully editable in **Fields & setup → Reminders**: the list of per-task emails (N hours after it is added, N days before the ETA, N days after the ETA), the hour emails go out (IST), and which days the daily digest is sent
 - Default: an email 3 hours after an item is added, 3 days and 1 day before its ETA, and a daily digest Monday to Saturday at 9 AM IST
-- **Replies become status notes:** each task email has a tag like `[#1a2b3c4d]` in its subject. When the DRI replies, the reply text is added to the item as a status note (marked "email reply" in its history). If the reply's first line is `Status: Picked` (or any other status), the status changes too. The app reads the Gmail inbox of `SMTP_USER` over IMAP with the same App Password. Only replies sent from the email of a DRI contact or an active user count, and only unread mail from the last 14 days (40 per hourly run). Quoted text is removed. A reply can't set the status back to Not picked. Handled mail is marked read. Replies to the daily digest are not captured
+- **One email per review:** a DRI's tasks from the same review date that are due the same reminder go in one email (see §10)
+- **Replies become status notes:** each task carries a tag like `[#1a2b3c4d]`. When the DRI replies, the reply text is added to the item as a status note (marked "email reply" in its history), and a `Status:` line changes the status too. Only verified replies from the task's own people count (see §10). Replies to the daily digest are not captured
 - The daily digest: one email per DRI (and per Central team DRI with items to follow up) on the chosen days, from the chosen hour
 - Manual sending: "Email all now", or "Send now" for a single DRI
 - Fallback for DRIs without email: a pre-filled email link, a WhatsApp link (`wa.me`), or copy to clipboard
@@ -129,7 +133,8 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 | Bulk upload | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
 | Bulk status / move / delete | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
 | Update status + note | ✅ (any status) | ✅ (any status) | ✅ (any status) | ✅ any except back to the first ("not picked") status | ❌ |
-| Reminders tab, DRI contacts | ✅ | ✅ | ✅ (reminders for own depts; all contacts) | ❌ | ❌ |
+| Reminders tab, add DRI contacts | ✅ | ✅ | ✅ (reminders for own depts; can fill in a missing email or phone) | ❌ | ❌ |
+| Change a saved contact email or phone, remove a contact | ✅ | ✅ | ❌ | ❌ | ❌ |
 | "Email all now" / "Send now" | ✅ | ✅ | ❌ | ❌ | ❌ |
 | **Fields & setup** (fields, departments, statuses, email schedule) | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Users & roles** (create, assign, reset, deactivate) | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -158,20 +163,28 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 │  • CORS for Pages origin │
 │  • /api/* JSON API       │  helmet CSP · rate-limited login · bcrypt
 │  • role + dept checks    │  login tokens: SHA-256 stored in Postgres
-│  • mailer + reply reader │  nodemailer → Gmail SMTP · imapflow → Gmail IMAP
+│  • mailer + reply reader │  emails → mail_outbox table · imapflow → Gmail IMAP (replies)
 └────────────┬─────────────┘
              │ TLS (pooled connection)
              ▼
 ┌──────────────────────────┐
-│  Neon Free Postgres      │  users · items (JSONB values) · settings
-│  (Singapore region)      │  people · item_mails · reminder_runs · session
+│  Neon Free Postgres      │  users · items (JSONB values) · settings · people
+│  (Singapore region)      │  item_mails · reminder_runs · mail_outbox · session
 └──────────────────────────┘
 
 ┌──────────────────────────┐   POST /api/cron/hourly (GitHub OIDC token)
-│  GitHub Actions (cron)   │ ─────────────────────────────────────────▶ app
-│  every hour at :05       │   reads email replies, sends due task emails,
-└──────────────────────────┘   sends the digest at its hour, prunes sessions
+│  GitHub Actions (cron)   │ ─────────────────────────────────────────▶ API
+│  every hour at :05       │   reads email replies, queues due task emails,
+└──────────────────────────┘   queues the digest at its hour, prunes sessions
+
+┌──────────────────────────┐   POST /api/relay/claim, /api/relay/done
+│  Google Apps Script      │ ─────────────────────────────────────────▶ API
+│  in the sending account  │   (Bearer MAIL_RELAY_SECRET) takes queued emails,
+│  time trigger, hourly    │   sends them with GmailApp, reports back,
+└──────────────────────────┘   labels the threads "Action tracker"
 ```
+
+Why the Apps Script: Render's free plan blocks outgoing SMTP (ports 25, 465 and 587), and the organisation's Google Workspace only lets Apps Script web apps be opened by people signed in to the organisation. So the API never sends email: it queues it, and the script, which can send as the account it lives in, pulls the queue. Reading replies over IMAP (port 993) is not blocked, so that stays on Render.
 
 ### Design decisions
 
@@ -182,6 +195,8 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 | **`shared/core.js` used by browser and server** | Permissions, due buckets and reminder text can never disagree between the two |
 | **Sessions in Postgres, not memory** | Survive restarts and the free tier going to sleep |
 | **No background interval jobs in the app** | Lets the free service and Neon sleep between runs. The hourly job comes from outside (GitHub Actions). |
+| **Email through an outbox and an Apps Script** | Free hosting can't send SMTP; the script sends as the real account (correct sender, appears in Sent, replies come back to the same inbox) and needs no public address because it calls the API |
+| **One email per DRI per review date** | A meeting often gives one person several tasks; one email with all of them is easier to read and to reply to |
 | **Excel parsed in the browser** | Keeps the server light; it receives clean JSON, which it validates again |
 | **Plain JavaScript frontend, no build step** | Nothing to compile; fast to change |
 
@@ -192,8 +207,9 @@ All permissions are **enforced on the server**. The UI only hides controls a use
 | Frontend | HTML, CSS (light, dark and system themes), vanilla JS, SheetJS 0.18.5, IBM Plex Sans and IBM Plex Mono (Google Fonts) |
 | Backend | Node 22, Express 4, helmet, express-rate-limit, bcryptjs, nodemailer, imapflow, mailparser, pg, dotenv |
 | Database | PostgreSQL 16 (Neon) |
-| Scheduler | GitHub Actions `schedule` (hourly) |
-| Email | Gmail SMTP to send, Gmail IMAP to read replies, with one App Password |
+| Scheduler | GitHub Actions `schedule` (hourly), plus the Apps Script's own hourly time trigger |
+| Email | Google Apps Script (GmailApp) sends from the sending account; Gmail IMAP reads replies with an App Password; nodemailer only for direct SMTP where the host allows it |
+| CI | GitHub Actions `ci.yml`, Dependabot (monthly npm and Actions updates) |
 
 ---
 
@@ -205,7 +221,7 @@ action-tracker/
 │   ├── server.js        Express app: middleware, auth, all API routes, static hosting, error handler
 │   ├── db.js            pg pool, schema (auto-created at startup), config get/save, version-2 config migration, first-admin bootstrap
 │   ├── validate.js      Cleans config (including email rules), items, notes and contacts; HttpError
-│   └── mailer.js        Daily digest, per-task emails, reading replies over IMAP, and the hourly run (runHourly)
+│   └── mailer.js        Daily digest, per-task emails (collated per review), the outbox for the relay, reading replies over IMAP, and the hourly run (runHourly)
 ├── shared/
 │   └── core.js          Roles, permissions, default config, dates, due buckets, reminder text (works in browser and Node)
 ├── public/
@@ -218,7 +234,8 @@ action-tracker/
 │   ├── create-admin.js  Create or reset an Admin plus (lockout recovery)
 │   └── send-reminders.js  Send today's digest from the command line
 ├── docs/
-│   └── ACTION_ITEM_TRACKER.md  This document
+│   ├── ACTION_ITEM_TRACKER.md  This document
+│   └── mail-relay.gs    The Google Apps Script that sends queued emails (copy of the code in the Apps Script project)
 ├── .github/
 │   ├── workflows/
 │   │   ├── task-emails.yml      Hourly: replies, task emails, daily digest
@@ -231,9 +248,9 @@ action-tracker/
 ├── render.yaml          Render Blueprint (free web service, API only, from production-backend)
 ├── .env.example         Template for local environment variables
 ├── .editorconfig        Editor settings (UTF-8, LF line endings)
-├── SECURITY.md          How to report a security problem
+├── SECURITY.md          How secrets are handled; how to report a security problem
 ├── package.json / package-lock.json
-└── README.md            Short deploy guide
+└── README.md            Overview, how it works, deploy guide
 ```
 
 ---
@@ -284,10 +301,24 @@ Key–value store. The key `config` holds the field list, departments, statuses,
 | status | `sent`, `no_email` or `skipped` |
 | sent_at | TIMESTAMPTZ |
 
-Primary key (item_id, kind, ref): each email is sent once.
+Primary key (item_id, kind, ref): each email is sent once. When several tasks go in one collated email, each task gets its own row. A row is written only after the email was queued or sent, so a failure is retried next hour; an "after" email held back while more tasks of the same review are still coming gets no row yet.
 
 ### `reminder_runs`
 One row per day (`run_date` PK) with counts of sent and skipped emails and the detail for each DRI. Prevents duplicate daily sends.
+
+### `mail_outbox` (emails waiting for the Apps Script)
+Used when `MAIL_RELAY_SECRET` is set.
+
+| Column | Notes |
+|---|---|
+| id | BIGSERIAL PK |
+| to_addr, subject, body | the email, plain text |
+| from_name, reply_to | sender name (the "Signed as" setting) and Reply-To (`SMTP_USER`) |
+| created_at | when it was queued; rows older than 30 days are deleted |
+| claimed_at | when the script last took it; offered again if not reported within 20 minutes |
+| attempts | how many times it was taken; at 5 it is no longer offered ("gave up") |
+| sent_at | set when the script reports it sent |
+| error | Gmail's error from the last failed try |
 
 ### `session`
 Login sessions: one row per bearer token (`sid` is the SHA-256 of the token, `sess` holds `{uid}`). Expired rows are cleared each time the digest job runs.
@@ -351,7 +382,7 @@ Stored in `settings.config` (the defaults):
 | `date` | date picker | `YYYY-MM-DD` |
 | `select` | dropdown | string from `options` (other values are dropped; an unknown Status is an error) |
 | `tags` | comma list with suggestions | array of strings (≤ 30, each ≤ 60 chars) |
-| `person` | name with suggestions; separate several names with commas | string (≤ 200) |
+| `person` | dropdown of active users; several can be picked (shown as chips) | string, names joined with ", " (≤ 200) |
 | `number` | number | number |
 
 ### Rules
@@ -375,7 +406,7 @@ Authentication uses a bearer token: `POST /auth/login` returns `{user, token}` a
 ### Auth
 | Method | Path | Who | Body | Returns |
 |---|---|---|---|---|
-| POST | `/auth/login` | public (10 failed attempts / 15 min per IP) | `{email, password}` | `{user, token}` |
+| POST | `/auth/login` | public (10 failed attempts / 15 min per IP, 20 / hour per account) | `{email, password}` | `{user, token}` |
 | POST | `/auth/logout` | any | – | `{ok}` |
 | GET | `/auth/me` | logged in | – | `{user}` |
 | POST | `/auth/password` | logged in | `{current, next}` (8+ chars, must differ) | `{ok}`; logs out your other sessions |
@@ -400,9 +431,9 @@ Users who must change their password can only call `/auth/me`, `/auth/password` 
 | Method | Path | Who | Body |
 |---|---|---|---|
 | PUT | `/config` | Admin plus | `{config, renames?: {"Old": "New"}, statusRenames?: {"Old": "New"}}` → `{config}` |
-| PUT | `/people` | managers | `{name, email, phone}` (insert or update) |
+| PUT | `/people` | managers | `{name, email, phone}` (insert or update). Only an Admin plus or Admin can change an email or phone already saved. Emails must be in `MAIL_ALLOWED_DOMAINS` if it is set |
 | POST | `/people/bulk` | managers | `{people: [...]}` (≤ 3000) → `{saved, errors}`; only fills in empty email or phone |
-| DELETE | `/people/:key` | managers | – |
+| DELETE | `/people/:key` | Admin plus, Admin | – |
 | GET | `/users` | Admin plus | – |
 | POST | `/users` | Admin plus | `{name, email, role, departments, password?}` → `{id, tempPassword}` |
 | PUT | `/users/:id` | Admin plus | `{name?, role?, departments?, active?}` |
@@ -411,13 +442,17 @@ Users who must change their password can only call `/auth/me`, `/auth/password` 
 ### Reminders and system
 | Method | Path | Who | Notes |
 |---|---|---|---|
-| POST | `/reminders/send` | Admin plus, Admin | `{names?: [...]}` → `{today, sent, skipped, detail}`; always sends; 400 if email is not set up |
-| POST | `/cron/daily` | `Authorization: Bearer <GitHub OIDC token or CRON_SECRET>` | Sends the digest once a day (`?force=1` sends again) and prunes expired sessions. Used by the manual workflow only |
-| POST | `/cron/hourly` | `Authorization: Bearer <GitHub OIDC token or CRON_SECRET>` | Reads email replies, sends due task emails (each once), and sends the digest on digest days once the digest hour has passed. Called by task-emails.yml |
+| POST | `/reminders/send` | Admin plus, Admin | `{names?: [...]}` → `{today, sent, skipped, detail}`; always sends (queues, with the relay); 400 if email is not set up |
+| POST | `/cron/daily` | `Authorization: Bearer <GitHub OIDC token or CRON_SECRET>` | Sends the digest once a day and prunes expired sessions. Never forced from here. Used by the manual workflow only |
+| POST | `/cron/hourly` | `Authorization: Bearer <GitHub OIDC token or CRON_SECRET>` | Reads email replies, sends due task emails (each once), sends the digest on digest days once the digest hour has passed, and reports the outbox counts. Called by task-emails.yml |
+| POST | `/relay/claim` | `Authorization: Bearer <MAIL_RELAY_SECRET>` (120 calls / 15 min) | → `{mails: [{id, to, subject, text, name, replyTo}]}`, up to 40 queued emails. Called by the Apps Script |
+| POST | `/relay/done` | same | `{sent: [id…], failed: [{id, error}…]}` → `{sent, failed}` |
+
+The cron and relay endpoints return counts only, never names, emails or task ids. A GitHub OIDC token is accepted only from `task-emails.yml` or `daily-reminders.yml` on `development` or `production`, run on a schedule or by hand, in the repository `CRON_GITHUB_REPO` (and `CRON_GITHUB_REPO_ID` if set).
 | GET | `/healthz` (also `/healthz` at the site root) | public | `{ok: true}`; Render checks the root one |
 
 ### Errors
-`{ "error": "message" }`. Status codes: `400` invalid input · `401` not logged in, or bad cron credentials · `403` not allowed · `404` not found · `429` too many login attempts · `500` server error (details are logged on the server, never sent to the browser) · `503` GitHub signing keys could not be loaded.
+`{ "error": "message" }`. Status codes: `400` invalid input · `401` not logged in, or bad cron or relay credentials · `403` not allowed · `404` not found · `413` request too large (100 KB; 5 MB for bulk upload, bulk contacts and config) · `429` too many attempts · `500` server error (details are logged on the server, never sent to the browser) · `503` GitHub signing keys could not be loaded.
 
 ---
 
@@ -471,12 +506,40 @@ Each mapping applies only if that status exists.
 ## 10. Emails and reminders
 
 ### Flow
-1. GitHub Actions runs every hour at :05 (`task-emails.yml`) and calls `POST /api/cron/hourly`. That run reads email replies, sends the per-task emails that are due, and sends the digest once the configured hour has passed on a digest day (`daily-reminders.yml` can still call `POST /api/cron/daily` by hand). It retries 6 times, 20 seconds apart, to allow for the free service waking up, and stops on a 401.
-2. The server accepts either a GitHub Actions OIDC token (signature checked against GitHub's published keys; issuer, audience `action-tracker-cron`, expiry and `repository` = `CRON_GITHUB_REPO` checked) or `CRON_SECRET` (timing-safe comparison).
-3. **Digest:** sent only if email is set up, the digest is on, today is a digest day, and the IST hour has reached the digest hour. If `reminder_runs` already has a row for today it is skipped (no duplicates).
-4. For each DRI with something to report (overdue, due today, due soon, Central team items to follow up, or later items if that option is on), it builds the message and finds an email: **DRI contacts first**, then an **active app user with the same name**. A first name alone ("Priya") matches when exactly one contact has that first name.
-5. It sends through Gmail SMTP and records the counts of sent and skipped emails and the per-DRI detail.
-6. Each digest run also deletes expired login sessions.
+1. **GitHub Actions** runs every hour at :05 (`task-emails.yml`) and calls `POST /api/cron/hourly`. It retries 6 times, 20 seconds apart, to allow for the free service waking up, and stops on a 401. (`daily-reminders.yml` can still call `POST /api/cron/daily` by hand.)
+2. **The server checks the caller:** either a GitHub Actions OIDC token or `CRON_SECRET` (timing-safe comparison). For the token it checks:
+   - the signature, against GitHub's published keys;
+   - the issuer, the audience `action-tracker-cron` and the expiry;
+   - `repository` = `CRON_GITHUB_REPO`;
+   - the workflow file and branch;
+   - that the event is a schedule or a manual run.
+3. **The hourly run** (never two at once: a Postgres advisory lock) does four things, each even if another fails:
+   1. reads email replies;
+   2. queues the task emails that are due;
+   3. queues the digest if it is time;
+   4. reports the outbox counts (`waiting`, `sent24h`, `gaveUp`).
+4. **Finding each person's email:** DRI contacts first, then an active app user with the same name. A first name alone ("Priya") matches when exactly one contact has that first name.
+5. **Sending:**
+   - With `MAIL_RELAY_SECRET` set (production), each email is written to `mail_outbox`.
+   - The Apps Script in the sending account then sends it (see *Mail relay* below).
+   - Without it, nodemailer sends straight through Gmail SMTP.
+   - Either way the sender is `"<Signed as>" <SMTP_USER>` and Reply-To is `SMTP_USER`.
+6. **Digest:** sent only if email is set up, the digest is on, today is a digest day, and the IST hour has reached the digest hour. If `reminder_runs` already has a row for today it is skipped (no duplicates). Each digest run also deletes expired login sessions.
+
+### Mail relay (Google Apps Script)
+The code is in `docs/mail-relay.gs`; the live copy is the Apps Script project **"Action tracker mail relay"** in the sending account (rajas.chaudhari@impactguru.com).
+
+| Part | What it does |
+|---|---|
+| `setup()` | Run once by hand. Replaces any old trigger with an hourly time trigger for `relay`, then runs `relay` |
+| `relay()` | Calls `POST /api/relay/claim` and gets up to 40 emails. Sends each with `GmailApp.sendEmail(to, subject, text, {name, replyTo})`. Reports sent and failed ids to `POST /api/relay/done`. Repeats until the queue is empty or 4 minutes have passed, then labels the threads |
+| `labelTracker()` | Adds the Gmail label **Action tracker** to tagged threads (`[#xxxxxxxx]` or `[#review]` in the subject) sent from the account in the last 2 days. It only adds a label: nothing is moved, archived or deleted |
+| `call()` | Sends a request to the API with `Authorization: Bearer <RELAY_SECRET>`. Retries 4 times, 20 seconds apart, while the free service wakes, and stops with a clear message on a 401 |
+
+- **Setting:** Project Settings → Script Properties → `RELAY_SECRET`, equal to `MAIL_RELAY_SECRET` on Render (24+ characters).
+- **Permissions it holds:** send email as the account, read and label Gmail threads, connect to an external service, run on a schedule. They were granted by the account owner when `setup` was first run.
+- **Retries:** an email the script took but never reported on is offered again after 20 minutes. One that failed 5 times is no longer offered. Rows are deleted after 30 days.
+- **Effect on the account:** emails appear in its Sent folder and count towards Apps Script's daily email quota (1,500 recipients a day for a Workspace account). Replies arrive in its inbox as normal; the tracker marks only the tagged replies it handles as read.
 
 ### Task emails
 Each open task emails its DRI(s) on the schedule in **Fields & setup → Reminders** (default: 3 hours after it is added, 3 days and 1 day before its ETA).
@@ -484,11 +547,53 @@ Each open task emails its DRI(s) on the schedule in **Fields & setup → Reminde
 - ETA emails go out only from the digest hour (IST), and never for finished or on-hold tasks. Only the closest "before" rule fires, so a task added 2 days before its ETA gets one "Due in 2 days" email.
 - "Overdue" rules fire once the task is N days late, only within 3 days of that day.
 - Moving the ETA gives fresh ETA emails. Every email is recorded in `item_mails` and sent once. A failed send is retried next hour.
-- At most 150 task emails per hourly run.
-- Subjects: `New action item for you: <topic> [#1a2b3c4d]`, `Due today|tomorrow|in N days: <topic> [#…]`, `Overdue by N days: <topic> [#…]`. Reply-To is `SMTP_USER`.
+- At most 150 task emails per hourly run, and 350 in any 24 hours.
+
+**Collated emails (one per review).** Due emails are grouped by recipient, rule and review date:
+- A group of one task gets that task's own email.
+- A larger group gets one email listing every task.
+- An "after N hours" group waits while any task of the same DRI and review is younger than N hours, so tasks added one after another during a meeting go out together, N hours after the last one.
+
+Subjects:
+- One task: `New action item for you: <topic> [#1a2b3c4d]`, `Due today|tomorrow|in N days: <topic> [#…]`, `Overdue by N days: <topic> [#…]`.
+- Several: `N new action items for you from the <Dept> review on <date> [#review]`, `N action items due tomorrow (…) [#review]`, `N action items overdue (…) [#review]`.
+
+A collated email body:
+```
+Hi Vaibhav,
+
+3 action items from the Sales review on 8 Dec 2026 have you as DRI.
+
+1. Share revised pricing deck  [#1a2b3c4d]
+   Mumbai · Lending
+   ETA (Closure date): 15 Dec 2026 · Status: Not picked · Central team DRI: Rajas Chaudhari
+
+2. …
+
+Assigned by: Rajas Chaudhari
+
+Please pick these up and update their status in the tracker.
+You can also reply to this email with one line per task: its tag, then a status and/or a note, e.g.
+   #1a2b3c4d Picked - started on this
+Each line is added to that task as a status note.
+
+Thanks,
+PMO
+
+Open the tracker: https://rajaschaudhari-ig.github.io/action-tracker/
+```
 
 ### Replies
-Each hourly run reads unread mail (last 14 days, up to 40) in the `SMTP_USER` inbox over IMAP. A reply whose subject has a task tag, sent from a DRI contact's or active user's email, becomes a status note marked "email reply". If its first line is `Status: <status>` (or `Status - <status>`), the status changes too, except back to the first status. Quoted text and signatures are removed. Handled mail is marked read.
+Each hourly run reads unread mail with `[#` in the subject from the last 14 days (up to 40) in the `SMTP_USER` inbox over IMAP, using the App Password in `SMTP_PASS`.
+- **Reply to a one-task email:** the whole reply becomes a note. A first line `Status: <status>` (or `Status - <status>`) also changes the status.
+- **Reply to a collated email:** each line starting with a task tag (`#1a2b3c4d`, `[#1a2b3c4d]`, `1a2b3c4d` or `2. #1a2b3c4d`) goes to that task. Lines without a tag join the task above. A line may start with a status: `#1a2b3c4d Finished - shared on mail`. "Finished the draft" is a note, not a status.
+- **It counts only if:**
+  - Gmail verified the sender: `Authentication-Results` from `mx.google.com` shows DMARC pass for the From domain, or DKIM pass signed by it.
+  - The sender is the task's DRI, Central team DRI or the user who added it.
+  - It isn't an auto-reply and is under 1 MB.
+- **Status rules:** a status change follows the sender's role rules, and can't go back to the first status.
+- **Clean-up:** quoted text and signatures are removed. Handled mail is marked read (it is never deleted or moved).
+- The hourly result counts `added`, `ignored`, `unverified` and `notOwner`.
 
 ### Message format (digest)
 ```
@@ -526,15 +631,22 @@ Empty groups are left out.
 
 | Area | Measure |
 |---|---|
-| Passwords | bcrypt (cost 12), at least 8 characters, temporary passwords must be changed at first login |
+| Passwords | bcrypt (cost 12), at least 8 characters (12 for the first admin from `ADMIN_PASSWORD`, which also can't be an obvious one), temporary passwords must be changed at first login |
 | Sessions | Random 256-bit bearer tokens; only their SHA-256 is stored in Postgres; 30-day sliding expiry; ended on logout, deactivation or password reset. A strict Content-Security-Policy (meta tag on Pages, header on Render) limits what the page can load or call |
-| Brute force | Login limited to 10 failed attempts per 15 minutes per IP; the same error message for a wrong email or a wrong password |
+| Brute force | Login limited to 10 failed attempts per 15 minutes per IP and 20 per hour per account; the same error message for a wrong email or a wrong password. Relay calls limited to 120 per 15 minutes |
+| Request size | JSON bodies up to 100 KB; 5 MB only for bulk upload, bulk contacts and config |
 | CSRF | Not possible with bearer tokens (browsers never attach them on their own); a required `X-Requested-With` header on every non-GET request also forces a CORS preflight |
 | XSS | All user text is escaped before display; strict CSP via helmet (scripts only from the app and cdnjs, styles and fonts only from the app and Google Fonts; no inline scripts). On Pages, the page may only call the Render API |
 | Authorization | Checked on every call against a freshly loaded user record; department scope applied in SQL for reads |
 | Input | Server-side cleaning of config, items, notes and contacts; length limits; date format checks; department allow-list |
-| Email replies | Only accepted from the address of a DRI contact or active user, and never from the app's own address. The From address is not otherwise verified, so a forged sender could add a note |
-| Secrets | Cron calls use GitHub-signed OIDC tokens, so no shared secret leaves Render; `CRON_SECRET` (optional) is generated by Render; the same Gmail App Password is used for SMTP and IMAP; nothing secret is committed (`.env` is in `.gitignore`) |
+| Email replies | Accepted only when Gmail verified the sender (DMARC or DKIM pass for the whole From domain, read from `mx.google.com`'s `Authentication-Results`), the sender is the task's DRI, Central team DRI or creator, and it isn't the app's own address or an auto-reply. A `Status:` line follows the sender's role rules |
+| Email addresses | Only an Admin can change a contact's saved email or phone, so task emails can't be quietly redirected. `MAIL_ALLOWED_DOMAINS` can restrict contacts to company domains. Names in email headers are encoded, so a task title can't add a header or recipient |
+| Cron endpoints | GitHub-signed OIDC tokens only from the two email workflows on `development` / `production`, run on a schedule or by hand (pull requests can't call them). They return counts only, because Actions logs are public |
+| Mail relay | `MAIL_RELAY_SECRET` (24+ characters) compared in constant time. The script can only take queued emails and mark them sent; it can't read tasks or change anything else. The secret lives on Render and in the script's properties, never in the code |
+| Gmail account | The Apps Script and the tracker never delete, move or archive email. The script only sends and adds the **Action tracker** label; the tracker only marks the tagged replies it handles as read |
+| Secrets | Cron calls use GitHub-signed OIDC tokens, so no shared secret leaves Render; `CRON_SECRET` (optional) is generated by Render; the Gmail App Password is used only for IMAP (and SMTP when direct sending); nothing secret is committed (`.env` is in `.gitignore`) |
+| Frames | The page refuses to show inside another site's frame (clickjacking) |
+| CSV export | Cells that start with `=`, `+`, `-` or `@` are prefixed so spreadsheets don't run them as formulas |
 | Database | TLS with certificate verification to Neon; parameterised queries throughout |
 | Last admin | At least one active Admin plus is always kept |
 
@@ -544,7 +656,7 @@ To report a security problem, see `SECURITY.md`.
 
 ## 12. Deployment guide
 
-**Time:** about 25 minutes. **Cost:** ₹0.
+**Time:** about 40 minutes. **Cost:** ₹0.
 
 ### Branches
 | Branch | Purpose |
@@ -573,7 +685,7 @@ To report a security problem, see `SECURITY.md`.
 
 ### Step 3: Render (API)
 1. Go to Render Dashboard → **New → Blueprint** and select the repo. It deploys the `production-backend` branch.
-2. Enter: `DATABASE_URL` (from Neon), `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` (temporary, 8+ chars), `FRONTEND_ORIGIN` (e.g. `https://<you>.github.io`) and `APP_URL` (the GitHub Pages address, e.g. `https://<you>.github.io/action-tracker/`). Check that `CRON_GITHUB_REPO` is your `owner/repo`. Leave the SMTP values blank for now.
+2. Enter: `DATABASE_URL` (from Neon), `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` (temporary, 12+ chars), `FRONTEND_ORIGIN` (e.g. `https://<you>.github.io`) and `APP_URL` (the GitHub Pages address, e.g. `https://<you>.github.io/action-tracker/`). Check that `CRON_GITHUB_REPO` is your `owner/repo`. Leave the SMTP values blank for now.
 3. Click **Apply** and wait until it shows **Live**. Note its address (`https://<service>.onrender.com`).
 
 ### Step 4: GitHub settings
@@ -584,15 +696,26 @@ To report a security problem, see `SECURITY.md`.
 ### Step 5: GitHub Pages (frontend)
 Push to `production-frontend`, or run Actions → **Frontend to GitHub Pages** → **Run workflow** on `production-frontend`. Open the Pages address, log in, and set your own password.
 
-### Step 6: Gmail (emails)
-1. Turn on 2-Step Verification on the sending Google account.
+### Step 6: Gmail (reading replies)
+1. Turn on 2-Step Verification on the sending Google account. Google requires it for App Passwords; it doesn't affect the tracker's own logins.
 2. Create an App Password at https://myaccount.google.com/apppasswords.
-3. On Render, set `SMTP_USER` (the Gmail address) and `SMTP_PASS` (16 characters, no spaces). The same App Password is used to read replies over IMAP.
-4. Test from Actions → **Hourly task emails** → **Run workflow**. ("Daily DRI reminders (manual)" only sends the digest on demand.)
+3. On Render, set `SMTP_USER` (the sending address) and `SMTP_PASS` (16 characters, no spaces). The App Password is used to read replies over IMAP.
 
-### Step 7: First use
+### Step 7: Apps Script (sending)
+1. Make a random secret of 40 letters and digits (any password generator).
+2. Signed in as the sending account, open https://script.google.com → **New project**. Name it "Action tracker mail relay".
+3. Replace the code with `docs/mail-relay.gs`. Check that `API` at the top is your Render address. Save.
+4. **Project Settings → Script Properties → Add script property:** `RELAY_SECRET` = the secret.
+5. On Render, add `MAIL_RELAY_SECRET` = the same secret, then **Save, rebuild, and deploy**.
+6. Back in the editor, select `setup` and click **Run**. Google shows *Authorization required* → **Review permissions** → pick the account → **Allow**. If it says the app isn't verified, use **Advanced → Go to Action tracker mail relay**: it is your own script.
+7. **Triggers** (clock icon) should now list `relay`, time-based, every hour.
+8. Test: Actions → **Hourly task emails** → **Run workflow**. Its log shows `"outbox":{"waiting":N,…}`. Run `relay` in the editor (or wait for the hour); the execution log shows "Sent N email(s)" and the next hourly run shows `waiting` back at 0.
+
+On a host that allows SMTP, skip this step and leave `MAIL_RELAY_SECRET` empty: the API then sends directly with the App Password.
+
+### Step 8: First use
 1. **Fields & setup**: check the departments, statuses and email schedule, and add custom fields (e.g. Priority, Meeting).
-2. **Users & roles**: add department heads and DRIs, then share the login details privately.
+2. **Users & roles**: add department heads and DRIs, then share the login details privately. Every DRI should be a user: the DRI dropdown lists users, and their email is used for task emails.
 3. **Bulk upload**: click Copy template, fill it in Excel, and upload.
 4. **DRI contacts**: make sure every DRI has an email.
 
@@ -605,18 +728,24 @@ Push to `production-frontend`, or run Actions → **Frontend to GitHub Pages** �
 | `DATABASE_URL` | ✅ | Neon pooled connection string |
 | `FRONTEND_ORIGIN` | ✅ (prod) | The GitHub Pages origin(s) allowed to call the API, comma-separated, e.g. `https://<you>.github.io` |
 | `CRON_GITHUB_REPO` | ✅ for auto emails | `owner/repo` whose GitHub Actions may call the cron endpoints (OIDC); preset in render.yaml |
+| `CRON_GITHUB_REPO_ID` | optional | The repository's numeric id, also checked, so a renamed or re-created repository can't take over |
 | `CRON_SECRET` | optional | Generated by Render; only needed to call the cron endpoints from somewhere other than GitHub Actions |
+| `MAIL_RELAY_SECRET` | on Render free | Turns on the outbox; must equal `RELAY_SECRET` in the Apps Script; 24+ characters |
+| `MAIL_ALLOWED_DOMAINS` | optional | e.g. `impactguru.com`: contact emails must be in these domains |
+| `IMAP_AUTHSERV_ID` | optional | Server whose `Authentication-Results` header is trusted for replies; default `mx.google.com` |
 | `NODE_ENV` | ✅ | `production` (production mode) |
 | `NODE_VERSION` | Render | `22` (in render.yaml) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | first start | Only used when the database has no users |
 | `APP_URL` | recommended | The GitHub Pages address, added as a link in emails |
 | `APP_TIMEZONE` | optional | Default `Asia/Kolkata` |
-| `SMTP_USER` / `SMTP_PASS` | for email | Gmail address + App Password |
-| `SMTP_HOST` / `SMTP_PORT` | optional | Default `smtp.gmail.com` / `465` |
+| `SMTP_USER` / `SMTP_PASS` | for email | Sending address + Google App Password (the password reads replies; with the relay it isn't used to send) |
+| `SMTP_HOST` / `SMTP_PORT` | optional | Default `smtp.gmail.com` / `465` (direct sending only) |
 | `MAIL_FROM` | optional | Default `"<Signed as>" <SMTP_USER>` |
 | `IMAP_HOST` / `IMAP_PORT` | optional | Default `imap.gmail.com` / `993`, for reading replies |
 | `IMAP_USER` / `IMAP_PASS` | optional | Default `SMTP_USER` / `SMTP_PASS`; set only if replies go to another inbox |
 | `PORT` | auto | Set by Render; 3000 locally |
+
+**Apps Script setting:** Script Property `RELAY_SECRET` (same value as `MAIL_RELAY_SECRET`).
 
 **GitHub Actions settings:** variable `API_URL` (the Render address; used by the Pages build and the email workflows; a secret `APP_URL` is a fallback for the email workflows) and an optional secret `CRON_SECRET` (used instead of the OIDC token if set).
 
@@ -633,7 +762,12 @@ Push to `production-frontend`, or run Actions → **Frontend to GitHub Pages** �
 | Locked out of every Admin plus account | From a laptop: `DATABASE_URL=... node scripts/create-admin.js you@co.com "Your Name" 'NewPass123'` |
 | Resend today's reminders | Reminders → **Email all now** (always sends), or Actions → **Daily DRI reminders (manual)** → Run workflow (skipped if the digest already went today) |
 | Change the email schedule | Fields & setup → Reminders (task emails, digest days, hour, default ETA) |
-| Check the hourly email run | GitHub → Actions → Hourly task emails → latest run (shows the JSON result for replies, task emails and digest) |
+| Check the hourly email run | GitHub → Actions → Hourly task emails → latest run (shows the counts for replies, task emails, digest and outbox) |
+| Check emails actually went out | Apps Script project → **Executions** ("Sent N email(s)"), the sending account's Sent folder or its **Action tracker** label, and `outbox.waiting` back at 0 in the next hourly run |
+| Send queued emails right away | Apps Script project → select `relay` → **Run** |
+| Rotate the relay secret | Make a new one; set it as `RELAY_SECRET` in the Apps Script and `MAIL_RELAY_SECRET` on Render, close together (emails wait in the outbox meanwhile) |
+| Change the sending account | Set `SMTP_USER` / `SMTP_PASS` on Render, create the Apps Script in the new account (Step 7), and delete the old project's trigger |
+| Update the Apps Script | Edit `docs/mail-relay.gs`, commit, paste it into the Apps Script project and save (nothing deploys it automatically) |
 | Check last automatic run | Reminders tab header shows the date of the last digest, number sent, and number without email or failed |
 | Export data | All items → **Copy as CSV**, paste into Excel (includes the due bucket and latest status note; copies selected rows, or all filtered rows) |
 | Back up | Run `pg_dump "$DATABASE_URL" > backup.sql` monthly (Neon's built-in restore window on the free plan is short) |
@@ -665,6 +799,7 @@ Every push and pull request runs the **Checks** workflow (`ci.yml`): npm install
 - End-to-end in a real browser (Playwright + Chrome) against Postgres 16: login, forced password change, bulk upload, user creation, and each role's view.
 - Direct API checks of permissions: an Edit user deleting a task gets 403, changing config gets 403, and moving an item back to the first status gets 400; an Edit plus user creating a task outside their department gets 403; a View user changing status gets 403; a request without the CSRF header gets 403.
 - Daily job: emails delivered to a local SMTP server; a second run the same day was skipped.
+- Live email path (9 Dec 2026): the hourly job queued 2 task emails, the Apps Script sent them from the sending account ("Sent 2 email(s)") and labelled both threads; the same run read 3 tagged replies over IMAP.
 
 ---
 
@@ -676,7 +811,8 @@ Every push and pull request runs the **Checks** workflow (`ci.yml`): npm install
 | Neon Free: 1 GB, 100 compute-hours/month | Plenty for a team tracker | Neon paid plan if usage grows |
 | Hourly job wakes Render and Neon 24 times a day | Uses more of Neon's free compute hours | Lower the schedule in task-emails.yml if needed |
 | GitHub schedules can run late | The digest and ETA emails go on the first hourly run after the digest hour (about 9:05 IST by default), sometimes later | Acceptable, or use cron-job.org |
-| Gmail sending limits | About 500 emails/day on a personal account; the app sends at most 150 task emails per hourly run | Brevo, Resend or SES for larger volumes |
+| Render Free blocks outgoing SMTP | Emails wait in the outbox until the Apps Script's next hourly run, so they can be up to about an hour later than due | Render Starter or another host with SMTP: leave `MAIL_RELAY_SECRET` empty |
+| Sending limits | Apps Script sends up to 1,500 recipients a day from a Workspace account (100 from a personal Gmail); the app sends at most 150 task emails per hourly run and 350 per 24 hours | Brevo, Resend or SES for larger volumes |
 | Email replies are read once an hour | Notes from replies appear up to an hour later; replies older than 14 days are ignored | – |
 | WhatsApp reminders are manual (link) | One click per DRI | WhatsApp Business API (paid) |
 | Updates from other users refresh every 30 s (not while typing, in a dialog, or on Upload / Setup / Users) | Not instant | Server-Sent Events or WebSockets |
@@ -698,11 +834,17 @@ Every push and pull request runs the **Checks** workflow (`ci.yml`): npm install
 | "Can't reach the server… waking up" | Render Free was asleep; wait about 60 seconds and retry |
 | Render deploy fails: `DATABASE_URL is not set` | Add it in Render → Environment |
 | Startup error mentioning SSL / certificate | Use Neon's connection string exactly as given (with `sslmode=require`) |
-| "No users exist yet" in logs | Set `ADMIN_EMAIL` + `ADMIN_PASSWORD` (8+ chars) and redeploy, or run `create-admin.js` |
-| Reminders say "Email is not set up" | Add `SMTP_USER` and `SMTP_PASS` on Render |
+| "No users exist yet" in logs | Set `ADMIN_EMAIL` + a long, unique `ADMIN_PASSWORD` (12+ chars) and redeploy, or run `create-admin.js` |
+| Reminders say "Email is not set up" | Add `SMTP_USER`, plus `MAIL_RELAY_SECRET` (relay) or `SMTP_PASS` (direct), on Render |
 | Gmail "Invalid login" | Use an App Password (2-Step Verification must be on), not your normal password |
-| A DRI gets no email | Add their email in DRI contacts, or make sure their user name exactly matches the DRI name. A first name alone works if only one contact has that first name |
-| A reply was not added to the task | The sender's email isn't a DRI contact or active user, the subject lost its [#…] tag, the mail was already read, or it is older than 14 days |
+| Hourly result shows a "Connection timeout" error for task emails | The host blocks SMTP (Render Free does): set up the Apps Script relay (§12 Step 7) |
+| `outbox.waiting` stays above 0 | The Apps Script isn't running: check its **Triggers** (run `setup` again) and **Executions** for errors |
+| Apps Script: "The tracker refused the secret" | `RELAY_SECRET` and `MAIL_RELAY_SECRET` differ, or the secret is under 24 characters |
+| Apps Script: "Authorization required" | The account's permission was removed: run `setup` and allow again |
+| `outbox.gaveUp` above 0 | Gmail refused those emails 5 times (bad address or daily quota); see the `error` column in `mail_outbox` |
+| A DRI gets no email | Make them a user (pick them from the DRI dropdown) or add their email in DRI contacts. A first name alone works if only one contact has that first name |
+| A reply was not added to the task | The sender isn't the task's DRI, Central team DRI or creator; Gmail didn't verify the sender (`unverified` count); the subject lost its `[#…]` tag; a collated reply's lines don't start with a task tag; the mail was already read; or it is older than 14 days |
+| A task email came later than expected | Expected: emails are queued at :05 and sent on the Apps Script's next hourly run. Several tasks for the same DRI and review also wait for each other (§10) |
 | The digest didn't go today | Today isn't a digest day, the digest is off, or it is before the digest hour (Fields & setup → Reminders) |
 | New items emailed nobody after a bulk upload | Expected: uploads skip the "new task" email unless "Email each DRI" was ticked |
 | GitHub workflow returns 401 | `CRON_GITHUB_REPO` on Render doesn't match the repo, or a `CRON_SECRET` set in GitHub doesn't match Render's |

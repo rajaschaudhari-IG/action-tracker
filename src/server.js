@@ -1,4 +1,13 @@
 'use strict';
+// Action Item Tracker API (Express). In production it runs on Render; GitHub Pages serves the page.
+// What is here, top to bottom:
+//   security headers (helmet, CSP), CORS for FRONTEND_ORIGIN, JSON size limits
+//   /api/cron/*   the hourly and daily email jobs, called by GitHub Actions (OIDC token or CRON_SECRET)
+//   /api/relay/*  the Apps Script mail relay collects queued emails here (MAIL_RELAY_SECRET)
+//   CSRF check (X-Requested-With), then login with bearer tokens (only their SHA-256 is stored)
+//   /api/data, /items, /config, /people, /users, /reminders: the app itself, every route checking
+//   the caller's role and departments with shared/core.js
+//   locally it also serves public/ so one process runs the whole app
 require('dotenv').config();
 
 const path = require('path');

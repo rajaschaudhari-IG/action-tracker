@@ -1,6 +1,8 @@
 // Action tracker mail relay. Render's free plan blocks outgoing email, so the tracker queues its
 // emails and this script, running in the sending Google account, collects them every hour and
 // sends them with this account's Gmail. It calls the tracker, so it needs no web address of its own.
+// After sending it adds the Gmail label "Action tracker" to the tracker's threads. It never deletes,
+// moves or archives any email.
 // Setup: Project Settings > Script Properties > RELAY_SECRET = the same value as MAIL_RELAY_SECRET
 // on Render. Then run setup() once from the editor and allow the permissions it asks for.
 var API = 'https://action-tracker-lvwv.onrender.com';

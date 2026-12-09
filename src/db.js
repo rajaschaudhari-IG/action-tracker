@@ -1,4 +1,10 @@
 'use strict';
+// Postgres (Neon in production): connection pool, the schema (created or upgraded on every start,
+// so there are no migration scripts), the settings/config store with its one-off upgrades, and the
+// first Admin plus created from ADMIN_EMAIL / ADMIN_PASSWORD when there are no users.
+// Tables: users, items (field values in JSONB), settings, people (DRI contacts), item_mails (task
+// emails already handled), reminder_runs (one row per digest day), mail_outbox (emails waiting for
+// the Apps Script relay), session (login tokens).
 const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
 const Core = require('../shared/core');

@@ -1,4 +1,7 @@
 'use strict';
+// Server-side cleaning of everything a browser sends: config (fields, departments, statuses, email
+// schedule), task values, notes, DRI contacts and passwords. Anything invalid becomes an HttpError
+// with a 400 and a message the UI can show.
 const Core = require('../shared/core');
 
 class HttpError extends Error {
