@@ -569,3 +569,17 @@ body:has(.login:not(.modal *)) {
 }
 /* Switching theme cross-fades the whole page where the browser supports view transitions. */
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 280ms; animation-timing-function: var(--ease); }
+
+/* ---------- person picker (DRI, Central team DRI) ---------- */
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; }
+.pick select { flex: 1 1 160px; width: auto; min-width: 0; }
+.pchip {
+  display: inline-flex; align-items: center; gap: 2px; height: 30px; padding: 0 4px 0 12px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap;
+}
+.pchip-x {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: inherit; font-size: 16px; line-height: 1; cursor: pointer;
+  transition: background-color 150ms var(--ease);
+}
+.pchip-x:hover, .pchip-x:focus-visible { background: color-mix(in srgb, var(--accent) 18%, transparent); }

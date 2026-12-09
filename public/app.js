@@ -91,12 +91,6 @@
     var n = (it.notes || []).filter(function (x) { return x.text; })[0];
     return n ? n.text : '';
   }
-  function knownNames() {
-    var names = S.people.map(function (p) { return p.name; }).concat(S.userNames || []);
-    S.items.forEach(function (it) { names = names.concat(C.splitDRIs(it.v.dri)); });
-    var seen = Object.create(null);
-    return names.filter(function (n) { var k = C.personKey(n); if (!k || seen[k]) return false; seen[k] = 1; return true; }).sort();
-  }
   function personFor(name) {
     var k = C.personKey(name);
     return S.people.filter(function (p) { return p.key === k; })[0] || null;
@@ -850,6 +844,40 @@
   }
 
   /* ================= item editor ================= */
+  // DRI and Central team DRI: pick people from the user list. Several are allowed; each shows
+  // as a chip. A name typed earlier ("Vaibhav") becomes the full user name when it matches one.
+  function personPicker(f, v) {
+    var pool = (S.userNames || []).map(function (n) { return { name: n }; });
+    var seen = Object.create(null), chosen = [];
+    C.splitDRIs(v).forEach(function (n) {
+      var m = C.matchPerson(n, pool), k;
+      n = m ? m.name : n;
+      k = C.personKey(n);
+      if (!seen[k]) { seen[k] = 1; chosen.push(n); }
+    });
+    return '<div class="pick" data-pick="' + esc(f.key) + '">' + pickInner(f, chosen) + '</div>';
+  }
+  function pickInner(f, chosen) {
+    var keys = chosen.map(C.personKey);
+    var left = (S.userNames || []).filter(function (n) { return keys.indexOf(C.personKey(n)) === -1; });
+    return '<input type="hidden" name="v_' + esc(f.key) + '" value="' + esc(chosen.join(', ')) + '">' +
+      chosen.map(function (n) {
+        return '<span class="pchip">' + esc(n) + '<button type="button" class="pchip-x" data-act="pickdel" data-name="' + esc(n) +
+          '" aria-label="Remove ' + esc(n) + '">×</button></span>';
+      }).join('') +
+      (left.length || !chosen.length ? '<select data-on-change="pickadd" aria-label="' + esc(f.label) + '"' + (f.required && !chosen.length ? ' required' : '') + '>' +
+        '<option value="">' + (chosen.length ? 'Add another…' : left.length ? 'Choose a person…' : 'No users yet') + '</option>' +
+        left.map(function (n) { return '<option>' + esc(n) + '</option>'; }).join('') + '</select>' : '');
+  }
+  function redrawPick(box, chosen, focus) {
+    var f = S.cfg.fields.filter(function (x) { return x.key === box.getAttribute('data-pick'); })[0];
+    if (!f) return;
+    box.innerHTML = pickInner(f, chosen);
+    var sel = $('select', box);
+    if (focus && sel) sel.focus();
+  }
+  function pickValues(box) { return C.splitDRIs($('input[type=hidden]', box).value); }
+
   function fieldInput(f, val) {
     var name = 'v_' + f.key, v = val == null ? '' : val, req = f.required ? ' required' : '';
     switch (f.type) {
@@ -864,7 +892,7 @@
           opts.map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select>';
       case 'tags': return '<input type="text" name="' + name + '" value="' + esc(Array.isArray(v) ? v.join(', ') : v) + '" placeholder="comma, separated" list="dl_' + f.key + '"' + req + '>' +
         '<datalist id="dl_' + f.key + '">' + uniq([].concat.apply([], S.items.map(function (i) { return i.v[f.key] || []; }))).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist>';
-      case 'person': return '<input type="text" name="' + name + '" value="' + esc(v) + '" list="dl_people" placeholder="Name (separate several with commas)"' + req + '>';
+      case 'person': return personPicker(f, v);
       default: return '<input type="text" name="' + name + '" value="' + esc(v) + '"' + (f.key === 'topic' ? ' required maxlength="1000"' : ' maxlength="500"' + req) + '>';
     }
   }
@@ -912,9 +940,10 @@
         if (f.key === 'f_assigned') {
           return '<div class="' + cls + '"><span>' + esc(f.label) + '</span><div class="fixed">' + esc(it ? (v.f_assigned || 'Not recorded') : S.user.name) + '</div></div>';
         }
+        // A person picker holds buttons, so it can't sit inside a <label> (a click would hit the first button).
+        if (f.type === 'person') return '<div class="' + cls + '"><span>' + label(f) + '</span>' + fieldInput(f, v[f.key]) + '</div>';
         return '<label class="' + cls + '"><span>' + label(f) + '</span>' + fieldInput(f, v[f.key]) + '</label>';
       }).join('') + '</div>' +
-      '<datalist id="dl_people">' + knownNames().map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
       noteBox(false) + '<div class="err"></div>' + history(it) +
       '<div class="foot">' + (it ? '<button class="btn danger" type="button" data-act="delitem" data-id="' + it.id + '">Delete</button><span class="sp"></span>' : '') +
       '<button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>', true);
@@ -1590,6 +1619,10 @@
   var ACT = {
     overlay: function (el, e) { if (e.target === el) closeModal(); },
     close: closeModal,
+    pickdel: function (el) {
+      var box = el.closest('.pick'), k = C.personKey(el.getAttribute('data-name'));
+      redrawPick(box, pickValues(box).filter(function (n) { return C.personKey(n) !== k; }), true);
+    },
     theme: function (el) { setTheme(el.getAttribute('data-t')); },
     themecycle: function () {
       var order = THEMES.map(function (t) { return t[0]; }), next = order[(order.indexOf(themePref()) + 1) % order.length];
@@ -1742,6 +1775,10 @@
   };
 
   var ON = {
+    pickadd: function (el) {
+      var box = el.closest('.pick');
+      if (el.value) redrawPick(box, pickValues(box).concat(el.value), true);
+    },
     filter: function (el) { S.f[el.getAttribute('data-k')] = el.value; render(); },
     facet: function (el) { S.f.fx[el.getAttribute('data-k')] = el.value; render(); },
     group: function (el) { S.group = el.value; render(); },

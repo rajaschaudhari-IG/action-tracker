@@ -162,7 +162,9 @@ Set on Render (production) or in `.env` (local). See [`.env.example`](.env.examp
 
 - **Schedule:** Fields & setup → **Reminders**. Add or remove per-task email rules, pick the hour emails go out, and choose the digest days. Finished and on-hold items get no ETA emails.
 - **Delivery:** the hourly `task-emails.yml` workflow calls the API, which reads replies, sends what is due and records every email, so nothing is sent twice.
-- **Replies:** each task email's subject carries a tag like `[#1a2b3c4d]`. A reply is added to the item as a note, marked *email reply* in its history, only if Gmail verified the sender (DMARC or DKIM) and the sender is the task's DRI, Central team DRI or whoever added it. A `Status:` line follows the same role rules as the app. Auto-replies and messages over 1 MB are skipped. Replies to the daily digest are not captured.
+- **One email per review:** a DRI gets one email listing all their tasks from the same review date (and the same reminder, e.g. *due tomorrow*). The "new task" email waits until N hours after the last task of that review was added, so a whole meeting goes out together. A single task still gets its own email.
+- **Replying to a collated email:** one line per task, starting with its tag, e.g. `#1a2b3c4d Picked - started on this`.
+- **Replies:** each single-task email's subject carries a tag like `[#1a2b3c4d]`. A reply is added to the item as a note, marked *email reply* in its history, only if Gmail verified the sender (DMARC or DKIM) and the sender is the task's DRI, Central team DRI or whoever added it. A `Status:` line follows the same role rules as the app. Auto-replies and messages over 1 MB are skipped. Replies to the daily digest are not captured.
 - **Limits:** at most 150 task emails per run and 350 in any 24 hours, so the digest always fits under Gmail's daily limit.
 
 ## Operations

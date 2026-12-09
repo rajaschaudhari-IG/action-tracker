@@ -137,6 +137,8 @@ function mailHour(cfg) { return cfg.mailHour == null ? 9 : cfg.mailHour; }
 
 // Replies are matched to their task by this tag in the subject.
 function itemTag(id) { return `[#${String(id).slice(0, 8)}]`; }
+// Collated emails (several tasks) carry this instead; replies name each task by its tag.
+const REVIEW_TAG = '[#review]';
 
 function taskMailText(rule, it, cfg, today, appUrl, name) {
   const v = it.v;
@@ -210,6 +212,52 @@ function dueTaskMails(it, cfg, today, now, hour, done) {
   return out;
 }
 
+// One email per DRI, per review date and per kind of reminder, listing every task in it.
+// Replies to it update tasks by tag, one line each: "#1a2b3c4d Picked - started on it".
+function groupMailText(rule, list, cfg, today, appUrl, name, review) {
+  const label = (key, fallback) => ((cfg.fields.find((f) => f.key === key) || {}).label || fallback);
+  const n = list.length;
+  const depts = [...new Set(list.map((it) => it.dept))];
+  const src = `the ${depts.length === 1 ? depts[0] + ' ' : ''}review${Core.isISODate(review) ? ' on ' + Core.fmtLong(review) : ''}`;
+  let subject;
+  let lead;
+  if (rule.type === 'after') {
+    subject = `${n} new action items for you from ${src}`;
+    lead = `${n} action items from ${src} have you as DRI.`;
+  } else if (rule.type === 'overdue') {
+    subject = `${n} action items overdue (${src})`;
+    lead = `These ${n} action items from ${src} are past their ETA and still open.`;
+  } else {
+    const days = Core.diffDays(list[0].v.due, today);
+    const when = days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
+    subject = `${n} action items due ${when} (${src})`;
+    lead = `These ${n} action items from ${src} are due ${when}.`;
+  }
+  const lines = [`Hi ${String(name || '').trim().split(/\s+/)[0] || 'there'},`, '', lead, ''];
+  list.forEach((it, i) => {
+    const v = it.v;
+    const where = [depts.length > 1 ? it.dept : null, v.f_city, v.f_business].filter(Boolean).join(' · ');
+    lines.push(`${i + 1}. ${v.topic}  ${itemTag(it.id)}`);
+    if (where) lines.push(`   ${where}`);
+    lines.push(`   ${label('due', 'ETA')}: ${Core.isISODate(v.due) ? Core.fmtLong(v.due) : 'not set'} · Status: ${v.status || ''}` +
+      (v.central ? ` · ${label('central', 'Central team DRI')}: ${v.central}` : ''));
+    lines.push('');
+  });
+  const by = list.every((it) => it.v.f_assigned === list[0].v.f_assigned) ? list[0].v.f_assigned : '';
+  if (by) lines.push(`${label('f_assigned', 'Assigned by')}: ${by}`, '');
+  lines.push(
+    rule.type === 'after'
+      ? 'Please pick these up and update their status in the tracker.'
+      : 'Please update the status, or share a revised ETA for any that are at risk.',
+    'You can also reply to this email with one line per task: its tag, then a status and/or a note, e.g.',
+    `   #${String(list[0].id).slice(0, 8)} ${Core.statusOptions(cfg)[1] || 'Picked'} - started on this`,
+    'Each line is added to that task as a status note.',
+    '', 'Thanks,', cfg.sender || 'PMO'
+  );
+  if (appUrl) lines.push('', `Open the tracker: ${appUrl}`);
+  return { subject: `${subject} ${REVIEW_TAG}`, body: lines.join('\n') };
+}
+
 async function runTaskMails() {
   const t = getTransporter();
   if (!t) return { skipped: true, reason: 'Email is not set up' };
@@ -227,41 +275,76 @@ async function runTaskMails() {
   const appUrl = process.env.APP_URL || '';
   const from = fromHeader(cfg);
   const detail = [];
-  let sent = 0;
+  const rules = Array.isArray(cfg.taskMails) ? cfg.taskMails : [];
+  const toOf = (name) => String(emails.get(name) || '').toLowerCase();
+  const gkey = (to, kind, it) => `${to}|${kind}|${it.v.created || ''}`;
+
+  // "New task" emails wait until the whole review is in: while a task for the same DRI and review
+  // date is younger than N hours, the group is held; then they all go in one email.
+  const waiting = new Set();
+  for (const it of items) {
+    if (done.has(`${it.id}|created|`)) continue;
+    const age = now - new Date(it.created_at).getTime();
+    for (const r of rules.filter((x) => x.type === 'after' && age < x.n * HOUR)) {
+      for (const name of Core.splitDRIs(it.v.dri)) {
+        const to = toOf(name);
+        if (to) waiting.add(gkey(to, ruleKind(r), it));
+      }
+    }
+  }
+
+  const jobs = []; // one per task and rule: {it, job, sent, failed, held}
+  const groups = new Map(); // gkey -> {to, name, rule, kind, review, list, jobs}
+  for (const it of items) {
+    for (const job of dueTaskMails(it, cfg, today, now, hour, done)) {
+      const j = { it, job, sent: false, failed: false, held: false };
+      jobs.push(j);
+      for (const name of Core.splitDRIs(it.v.dri)) {
+        const to = toOf(name);
+        if (!to) { detail.push({ item: it.id, kind: job.kind, name, status: 'no_email' }); continue; }
+        const k = gkey(to, job.kind, it);
+        if (!groups.has(k)) groups.set(k, { to, name, rule: job.rule, kind: job.kind, review: it.v.created || '', list: [], jobs: [] });
+        groups.get(k).list.push(it);
+        groups.get(k).jobs.push(j);
+      }
+    }
+  }
+
   // Gmail allows about 500 a day; keep task emails under DAILY_CAP so the digest still goes out.
   const recent = (await db.pool.query(
     `SELECT count(*)::int AS n FROM item_mails WHERE status = 'sent' AND sent_at > now() - interval '24 hours'`
   )).rows[0].n;
   const budget = Math.max(0, Math.min(MAX_PER_RUN, DAILY_CAP - recent));
-  for (const it of items) {
-    for (const job of dueTaskMails(it, cfg, today, now, hour, done)) {
-      if (sent >= budget) return { today, sent, detail, more: true };
-      let status = 'no_email';
-      let failed = false;
-      for (const name of Core.splitDRIs(it.v.dri)) {
-        const to = emails.get(name);
-        if (!to) { detail.push({ item: it.id, kind: job.kind, name, status: 'no_email' }); continue; }
-        const msg = taskMailText(job.rule, it, cfg, today, appUrl, name);
-        try {
-          await t.sendMail({ from, to, replyTo: process.env.SMTP_USER, subject: msg.subject, text: msg.body });
-          sent++;
-          status = 'sent';
-          detail.push({ item: it.id, kind: job.kind, name, email: to, status: 'sent' });
-        } catch (err) {
-          failed = true;
-          console.error(`Task email to ${to} failed:`, err.message);
-          detail.push({ item: it.id, kind: job.kind, name, email: to, status: 'failed', error: String(err.message).slice(0, 200) });
-        }
-      }
-      // A failure is retried next hour unless someone on the item already got it.
-      if (failed && status !== 'sent') continue;
-      await db.pool.query(
-        `INSERT INTO item_mails (item_id, kind, ref, status) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-        [it.id, job.kind, job.ref, status]
-      );
+  let sent = 0;
+  let more = false;
+  for (const [k, g] of groups) {
+    if (waiting.has(k)) { g.jobs.forEach((j) => { j.held = true; }); continue; }
+    if (sent >= budget) { more = true; g.jobs.forEach((j) => { j.held = true; }); continue; }
+    g.list.sort((a, b) => String(a.v.due || '9').localeCompare(String(b.v.due || '9')));
+    const msg = g.list.length === 1
+      ? taskMailText(g.rule, g.list[0], cfg, today, appUrl, g.name)
+      : groupMailText(g.rule, g.list, cfg, today, appUrl, g.name, g.review);
+    try {
+      await t.sendMail({ from, to: g.to, replyTo: process.env.SMTP_USER, subject: msg.subject, text: msg.body });
+      sent++;
+      g.jobs.forEach((j) => { j.sent = true; });
+      detail.push({ kind: g.kind, name: g.name, email: g.to, items: g.list.length, status: 'sent' });
+    } catch (err) {
+      g.jobs.forEach((j) => { j.failed = true; });
+      console.error(`Task email to ${g.to} failed:`, err.message);
+      detail.push({ kind: g.kind, name: g.name, email: g.to, status: 'failed', error: String(err.message).slice(0, 200) });
     }
   }
-  return { today, sent, detail };
+  // Record what was handled. A held or failed task is tried again next hour, unless someone on it
+  // already got the email.
+  for (const j of jobs) {
+    if (!j.sent && (j.held || j.failed)) continue;
+    await db.pool.query(
+      `INSERT INTO item_mails (item_id, kind, ref, status) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+      [j.it.id, j.job.kind, j.job.ref, j.sent ? 'sent' : 'no_email']
+    );
+  }
+  return more ? { today, sent, detail, more } : { today, sent, detail };
 }
 
 /* ---------- replies ----------
@@ -314,6 +397,43 @@ function replyText(text) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// What a reply asks to change: [{prefix, text}]. A reply to a one-task email (its tag in the
+// subject) is all about that task. A reply to a collated email names tasks line by line:
+// "#1a2b3c4d Picked - started on it"; lines that follow without a tag join the task above.
+function replyUpdates(subject, text) {
+  const one = /\[#([0-9a-f]{8})\]/i.exec(subject);
+  if (one) return text ? [{ prefix: one[1].toLowerCase(), text, strict: true }] : [];
+  if (subject.indexOf(REVIEW_TAG) === -1) return [];
+  const out = [];
+  let cur = null;
+  for (const line of text.split('\n')) {
+    // The # is optional: "55aa66bb Finished" works too.
+    const m = /^\s*(?:\d+[.)]\s*)?\[?#?([0-9a-f]{8})\]?(?=[\s:\-–—]|$)\s*[:\-–—]?\s*(.*)$/i.exec(line);
+    if (m) {
+      cur = out.find((u) => u.prefix === m[1].toLowerCase());
+      if (!cur) { cur = { prefix: m[1].toLowerCase(), text: '' }; out.push(cur); }
+      cur.text = (cur.text ? cur.text + '\n' : '') + m[2].trim();
+    } else if (cur && line.trim()) {
+      cur.text += '\n' + line.trim();
+    }
+  }
+  return out.map((u) => ({ prefix: u.prefix, text: u.text.trim(), strict: false }));
+}
+
+// A status at the start of a reply. A one-task reply needs "Status: Picked" on its first line;
+// a line in a collated reply may also say just "Picked - note" or "Picked: note" ("Finished the
+// draft" is a note, not a status). Returns {status, rest} or null.
+function leadingStatus(text, opts, strict) {
+  const said = /^\s*status\s*[:\-–—]\s*/i.exec(text);
+  if (strict && !said) return null;
+  const t = said ? text.slice(said[0].length) : text;
+  const end = /^(\s*$|[ \t]*[:\-–—,.;!]|[ \t]*\n)/;
+  const hit = opts.slice().sort((a, b) => b.length - a.length)
+    .find((o) => t.toLowerCase().startsWith(o.toLowerCase()) && end.test(t.slice(o.length)));
+  if (!hit) return null;
+  return { status: hit, rest: t.slice(hit.length).replace(/^[\s:\-–—,.;!]+/, '').trim() };
+}
+
 async function processReplies() {
   if (!mailEnabled()) return { skipped: true, reason: 'Email is not set up' };
   let ImapFlow;
@@ -349,48 +469,48 @@ async function processReplies() {
     const uids = (await client.search({ seen: false, since, subject: '[#' }, { uid: true })) || [];
     for (const uid of uids.slice(0, MAX_REPLIES)) {
       // Mark it read first, so a message that fails below isn't retried every hour.
-      await client.messageFlagsAdd(String(uid), ['\Seen'], { uid: true });
+      await client.messageFlagsAdd(String(uid), ['\\Seen'], { uid: true });
       const head = await client.fetchOne(String(uid), { size: true }, { uid: true });
       if (!head || head.size > MAX_REPLY_BYTES) { result.ignored++; continue; }
       const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
       const mail = await simpleParser(msg.source);
-      const tag = /\[#([0-9a-f]{8})\]/i.exec(mail.subject || '');
       const fromAddr = String(((mail.from && mail.from.value && mail.from.value[0]) || {}).address || '').toLowerCase();
       const who = byEmail.get(fromAddr);
-      if (!tag || !who || fromAddr === own || isAutoReply(mail)) { result.ignored++; continue; }
+      if (!who || fromAddr === own || isAutoReply(mail)) { result.ignored++; continue; }
+      const updates = replyUpdates(mail.subject || '', replyText(mail.text || ''));
+      if (!updates.length) { result.ignored++; continue; }
       // The From address is easy to fake; trust it only if the receiving server verified it.
       if (!senderVerified(mail, fromAddr)) { result.unverified++; continue; }
-      const found = await db.pool.query(`SELECT * FROM items WHERE id::text LIKE $1`, [tag[1].toLowerCase() + '%']);
-      if (found.rows.length !== 1) { result.ignored++; continue; }
-      const it = found.rows[0];
-      // Only the people the task emails go to (DRI, Central team DRI) or whoever added it may reply.
-      const owners = new Set(Core.splitDRIs(it.v.dri).concat(Core.splitDRIs(it.v.central))
-        .map((n) => String(emails.get(n) || '').toLowerCase()).filter(Boolean));
-      if (!owners.has(fromAddr) && !(who.user && who.user.id === it.created_by)) { result.notOwner++; continue; }
-      let text = replyText(mail.text || '');
-      let status = null;
-      const m = /^\s*status\s*[:-]\s*(.+)$/i.exec(text.split('\n')[0] || '');
-      if (m) {
-        const want = opts.find((o) => o.toLowerCase() === m[1].trim().toLowerCase());
+      for (const u of updates) {
+        const found = await db.pool.query(`SELECT * FROM items WHERE id::text LIKE $1`, [u.prefix + '%']);
+        if (found.rows.length !== 1) { result.ignored++; continue; }
+        const it = found.rows[0];
+        // Only the people the task emails go to (DRI, Central team DRI) or whoever added it may reply.
+        const owners = new Set(Core.splitDRIs(it.v.dri).concat(Core.splitDRIs(it.v.central))
+          .map((n) => String(emails.get(n) || '').toLowerCase()).filter(Boolean));
+        if (!owners.has(fromAddr) && !(who.user && who.user.id === it.created_by)) { result.notOwner++; continue; }
+        let text = u.text;
+        let status = null;
+        const want = leadingStatus(text, opts, u.strict);
         if (want) {
-          text = text.split('\n').slice(1).join('\n').trim();
+          text = want.rest;
           // Same rule as in the app: a user may only set statuses their role allows.
-          const allowed = !who.user || Core.canSetStatus(who.user, it.dept, want, cfg);
-          if (allowed && want !== opts[0] && want !== it.v.status) status = want;
+          const allowed = !who.user || Core.canSetStatus(who.user, it.dept, want.status, cfg);
+          if (allowed && want.status !== opts[0] && want.status !== it.v.status) status = want.status;
         }
+        if (!text && !status) { result.ignored++; continue; }
+        const note = {
+          at: new Date().toISOString(), by: who.user ? who.user.id : null, byName: who.name, status,
+          text: text.slice(0, 5000), via: 'email'
+        };
+        const v = status ? { ...it.v, status } : it.v;
+        const doneAt = status ? (status === cfg.doneStatus ? (it.done_at || new Date()) : null) : it.done_at;
+        await db.pool.query(
+          `UPDATE items SET v = $2, notes = $3, done_at = $4, updated_at = now() WHERE id = $1`,
+          [it.id, v, JSON.stringify([note].concat(it.notes || []).slice(0, 50)), doneAt]
+        );
+        result.added++;
       }
-      if (!text && !status) { result.ignored++; continue; }
-      const note = {
-        at: new Date().toISOString(), by: who.user ? who.user.id : null, byName: who.name, status,
-        text: text.slice(0, 5000), via: 'email'
-      };
-      const v = status ? { ...it.v, status } : it.v;
-      const doneAt = status ? (status === cfg.doneStatus ? (it.done_at || new Date()) : null) : it.done_at;
-      await db.pool.query(
-        `UPDATE items SET v = $2, notes = $3, done_at = $4, updated_at = now() WHERE id = $1`,
-        [it.id, v, JSON.stringify([note].concat(it.notes || []).slice(0, 50)), doneAt]
-      );
-      result.added++;
     }
   } finally {
     lock.release();
