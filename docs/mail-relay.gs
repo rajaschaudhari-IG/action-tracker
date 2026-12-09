@@ -1,38 +1,67 @@
-/**
- * Mail relay for the Action Item Tracker.
- *
- * Render's free plan blocks outgoing SMTP, so the tracker sends email through this script instead.
- * It runs in the sending Google account and sends with that account's Gmail, so emails come from
- * that address as usual.
- *
- * Setup (once, signed in as the sending account):
- *  1. Open https://script.google.com → New project. Replace the code with this file.
- *  2. Project Settings (gear) → Script Properties → Add property:
- *       RELAY_SECRET = a long random string (the same value goes in MAIL_RELAY_SECRET on Render).
- *  3. Deploy → New deployment → type "Web app". Execute as: Me. Who has access: Anyone.
- *     Deploy, allow the permissions Google asks for, and copy the Web app URL (ends in /exec).
- *  4. On Render → Environment: MAIL_RELAY_URL = that URL, MAIL_RELAY_SECRET = the same secret.
- *
- * After changing this code, use Deploy → Manage deployments → Edit → New version, so the URL stays.
- */
-function doPost(e) {
-  var secret = PropertiesService.getScriptProperties().getProperty('RELAY_SECRET');
-  var d;
-  try { d = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: 'Bad request' }); }
-  if (!secret || secret.length < 24 || d.secret !== secret) return out({ ok: false, error: 'Wrong secret' });
-  var email = /^[^\s@?&#%"<>,;:()\[\]\\]+@[^\s@?&#%"<>,;:()\[\]\\]+\.[a-z]{2,}$/i;
-  if (!email.test(String(d.to || ''))) return out({ ok: false, error: 'Bad recipient' });
-  var opts = {};
-  if (d.name) opts.name = String(d.name).slice(0, 80);
-  if (d.replyTo && email.test(String(d.replyTo))) opts.replyTo = d.replyTo;
-  try {
-    GmailApp.sendEmail(d.to, String(d.subject || '').slice(0, 300), String(d.text || '').slice(0, 100000), opts);
-  } catch (err) {
-    return out({ ok: false, error: String(err && err.message || err) });
-  }
-  return out({ ok: true, left: MailApp.getRemainingDailyQuota() });
+// Action tracker mail relay. Render's free plan blocks outgoing email, so the tracker queues its
+// emails and this script, running in the sending Google account, collects them every hour and
+// sends them with this account's Gmail. It calls the tracker, so it needs no web address of its own.
+// Setup: Project Settings > Script Properties > RELAY_SECRET = the same value as MAIL_RELAY_SECRET
+// on Render. Then run setup() once from the editor and allow the permissions it asks for.
+var API = 'https://action-tracker-lvwv.onrender.com';
+
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'relay') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('relay').timeBased().everyHours(1).create();
+  relay();
 }
 
-function out(o) {
-  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+function relay() {
+  var start = Date.now();
+  var total = 0;
+  while (Date.now() - start < 4 * 60 * 1000) {
+    var mails = call('/api/relay/claim', {}).mails || [];
+    if (!mails.length) break;
+    var sent = [];
+    var failed = [];
+    mails.forEach(function (m) {
+      var opts = {};
+      if (m.name) opts.name = m.name;
+      if (m.replyTo) opts.replyTo = m.replyTo;
+      try {
+        GmailApp.sendEmail(m.to, m.subject, m.text, opts);
+        sent.push(m.id);
+      } catch (e) {
+        failed.push({ id: m.id, error: String((e && e.message) || e) });
+      }
+    });
+    call('/api/relay/done', { sent: sent, failed: failed });
+    total += sent.length;
+    if (failed.length) break;
+  }
+  console.log('Sent ' + total + ' email(s)');
+}
+
+// The free tracker sleeps when idle and takes up to a minute to wake, so retry a few times.
+function call(path, body) {
+  var secret = PropertiesService.getScriptProperties().getProperty('RELAY_SECRET');
+  if (!secret) throw new Error('Set RELAY_SECRET in Project Settings > Script Properties');
+  var last;
+  for (var i = 0; i < 4; i++) {
+    try {
+      var r = UrlFetchApp.fetch(API + path, {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + secret },
+        payload: JSON.stringify(body),
+        muteHttpExceptions: true
+      });
+      var code = r.getResponseCode();
+      if (code === 200) return JSON.parse(r.getContentText());
+      if (code === 401) throw new Error('The tracker refused the secret: RELAY_SECRET must match MAIL_RELAY_SECRET on Render');
+      last = new Error(path + ' answered HTTP ' + code);
+    } catch (e) {
+      if (String(e.message).indexOf('refused the secret') !== -1) throw e;
+      last = e;
+    }
+    Utilities.sleep(20000);
+  }
+  throw last;
 }

@@ -205,6 +205,32 @@ api.post('/cron/hourly', a(async (req, res) => {
   res.json(cronSummary(await mailer.runHourly()));
 }));
 
+// The Apps Script mail relay (docs/mail-relay.gs) collects queued emails here and reports back.
+// It proves itself with MAIL_RELAY_SECRET.
+const relayLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 120,
+  standardHeaders: false,
+  legacyHeaders: false,
+  handler: (req, res) => res.status(429).json({ error: 'Too many requests' })
+});
+function checkRelay(req) {
+  const secret = process.env.MAIL_RELAY_SECRET || '';
+  const got = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  const h = (s) => crypto.createHash('sha256').update(s).digest();
+  if (secret.length < 24 || !crypto.timingSafeEqual(h(secret), h(got))) throw new HttpError(401, 'Bad relay credentials');
+}
+api.post('/relay/claim', relayLimiter, a(async (req, res) => {
+  checkRelay(req);
+  res.json({ mails: await mailer.claimOutbox(40) });
+}));
+api.post('/relay/done', relayLimiter, a(async (req, res) => {
+  checkRelay(req);
+  const sent = Array.isArray(req.body.sent) ? req.body.sent : [];
+  const failed = Array.isArray(req.body.failed) ? req.body.failed : [];
+  res.json(await mailer.finishOutbox(sent, failed));
+}));
+
 // CSRF: every non-GET request must carry X-Requested-With: fetch.
 api.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('x-requested-with') !== 'fetch') {

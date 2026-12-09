@@ -6,15 +6,19 @@ const db = require('./db');
 const TZ = process.env.APP_TIMEZONE || 'Asia/Kolkata';
 
 let transporter = null;
-const RELAY = String(process.env.MAIL_RELAY_URL || '').trim();
+// Render's free plan blocks outgoing SMTP. With MAIL_RELAY_SECRET set, emails are queued in the
+// mail_outbox table instead, and an Apps Script in the sending Google account (docs/mail-relay.gs)
+// collects them every hour and sends them with Gmail. It calls the tracker, so it needs no
+// public web address of its own.
+const OUTBOX = !!process.env.MAIL_RELAY_SECRET;
 function mailEnabled() {
-  return !!(process.env.SMTP_USER && (RELAY ? process.env.MAIL_RELAY_SECRET : process.env.SMTP_PASS));
+  return !!(process.env.SMTP_USER && (OUTBOX || process.env.SMTP_PASS));
 }
 function getTransporter() {
   if (!mailEnabled()) return null;
   if (!transporter) {
-    if (RELAY) {
-      transporter = relayTransport();
+    if (OUTBOX) {
+      transporter = outboxTransport();
     } else {
       const port = parseInt(process.env.SMTP_PORT || '465', 10);
       transporter = nodemailer.createTransport({
@@ -32,35 +36,52 @@ function getTransporter() {
   return transporter;
 }
 
-// Render's free plan blocks outgoing SMTP. MAIL_RELAY_URL points to a Google Apps Script web app
-// (docs/mail-relay.gs) in the sending account, which sends each email over HTTPS with GmailApp.
-// MAIL_RELAY_SECRET is a shared secret the script checks.
-function relayTransport() {
-  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(RELAY)) {
-    throw new Error('MAIL_RELAY_URL must be a https://script.google.com/macros/s/.../exec address');
-  }
+function outboxTransport() {
   return {
     async sendMail(m) {
-      const r = await fetch(RELAY, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          secret: process.env.MAIL_RELAY_SECRET,
-          to: m.to,
-          subject: m.subject,
-          text: m.text,
-          name: m.from && typeof m.from === 'object' ? m.from.name : undefined,
-          replyTo: m.replyTo
-        }),
-        redirect: 'follow',
-        signal: AbortSignal.timeout(30000)
-      });
-      let d = null;
-      try { d = JSON.parse(await r.text()); } catch (e) { /* not JSON: an error page */ }
-      if (!d) throw new Error(`Mail relay answered HTTP ${r.status}; check the web app is deployed for "Anyone"`);
-      if (!d.ok) throw new Error(`Mail relay: ${String(d.error || 'failed').slice(0, 200)}`);
+      await db.pool.query(
+        `INSERT INTO mail_outbox (to_addr, subject, body, from_name, reply_to) VALUES ($1, $2, $3, $4, $5)`,
+        [String(m.to), String(m.subject || ''), String(m.text || ''),
+          m.from && typeof m.from === 'object' ? m.from.name : null, m.replyTo || null]
+      );
     }
   };
+}
+
+// The Apps Script takes a batch to send. A batch it took but never reported back on is offered
+// again after 20 minutes; an email that failed 5 times is left alone.
+async function claimOutbox(limit = 40) {
+  await db.pool.query(`DELETE FROM mail_outbox WHERE created_at < now() - interval '30 days'`);
+  const r = await db.pool.query(
+    `UPDATE mail_outbox SET claimed_at = now(), attempts = attempts + 1
+     WHERE id IN (SELECT id FROM mail_outbox
+       WHERE sent_at IS NULL AND attempts < 5 AND (claimed_at IS NULL OR claimed_at < now() - interval '20 minutes')
+       ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+     RETURNING id, to_addr, subject, body, from_name, reply_to`, [limit]);
+  return r.rows.sort((a, b) => a.id - b.id).map((x) => ({
+    id: String(x.id), to: x.to_addr, subject: x.subject, text: x.body, name: x.from_name, replyTo: x.reply_to
+  }));
+}
+async function finishOutbox(sent, failed) {
+  const ids = (a) => a.map((x) => parseInt(x, 10)).filter((n) => n > 0).slice(0, 500);
+  const ok = ids(sent);
+  if (ok.length) await db.pool.query(`UPDATE mail_outbox SET sent_at = now(), error = NULL WHERE id = ANY($1)`, [ok]);
+  for (const f of failed.slice(0, 500)) {
+    const id = parseInt(f && f.id, 10);
+    if (id > 0) {
+      await db.pool.query(`UPDATE mail_outbox SET claimed_at = NULL, error = $2 WHERE id = $1 AND sent_at IS NULL`,
+        [id, String((f && f.error) || 'failed').slice(0, 300)]);
+    }
+  }
+  return { sent: ok.length, failed: failed.length };
+}
+async function outboxStatus() {
+  const r = await db.pool.query(
+    `SELECT count(*) FILTER (WHERE sent_at IS NULL AND attempts < 5)::int AS waiting,
+            count(*) FILTER (WHERE sent_at > now() - interval '24 hours')::int AS sent24h,
+            count(*) FILTER (WHERE sent_at IS NULL AND attempts >= 5)::int AS gaveUp
+     FROM mail_outbox`);
+  return r.rows[0];
 }
 
 // An object, so nodemailer encodes the name and nothing in it can add another header or address.
@@ -596,6 +617,7 @@ async function hourlyParts() {
   else if (!digest.on || !digest.days.includes(weekday)) out.digest = { skipped: true, reason: 'No digest today' };
   else if (istHour() < mailHour(cfg)) out.digest = { skipped: true, reason: 'Before the digest hour' };
   else await part('digest', () => runDaily());
+  if (OUTBOX) await part('outbox', outboxStatus); // counts only: waiting, sent in 24 h, given up
   return out;
 }
 
@@ -607,4 +629,4 @@ async function lastRun() {
   return r.rows[0] || null;
 }
 
-module.exports = { mailEnabled, sendReminders, runDaily, runTaskMails, runHourly, processReplies, replyText, dueTaskMails, lastRun, TZ };
+module.exports = { mailEnabled, claimOutbox, finishOutbox, outboxStatus, sendReminders, runDaily, runTaskMails, runHourly, processReplies, replyText, dueTaskMails, lastRun, TZ };

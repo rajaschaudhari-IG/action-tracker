@@ -70,6 +70,20 @@ CREATE TABLE IF NOT EXISTS reminder_runs (
   skipped INT NOT NULL DEFAULT 0,
   detail JSONB NOT NULL DEFAULT '[]'
 );
+-- Emails waiting for the Apps Script relay (Render's free plan blocks SMTP). Kept 30 days.
+CREATE TABLE IF NOT EXISTS mail_outbox (
+  id BIGSERIAL PRIMARY KEY,
+  to_addr TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  from_name TEXT,
+  reply_to TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  claimed_at TIMESTAMPTZ,
+  attempts INT NOT NULL DEFAULT 0,
+  sent_at TIMESTAMPTZ,
+  error TEXT
+);
 CREATE TABLE IF NOT EXISTS session (
   sid VARCHAR NOT NULL PRIMARY KEY,
   sess JSON NOT NULL,
