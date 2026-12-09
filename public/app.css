@@ -206,9 +206,9 @@ label.f, div.f { display: block; margin-bottom: 16px; }
 label.f > span, div.f > span { display: block; font-size: 13px; line-height: 20px; color: var(--text-2); margin-bottom: 4px; }
 label.f input, label.f select, label.f textarea { width: 100%; }
 /* Password box with a show/hide button inside its right edge */
-label.f > span.pw { position: relative; display: block; margin: 0; font-size: inherit; line-height: inherit; color: inherit; }
-.pw input { padding-right: 40px; }
-.pw .eye { position: absolute; right: 2px; top: 2px; }
+label.f > span.pwbox { position: relative; display: block; margin: 0; font-size: inherit; line-height: inherit; color: inherit; }
+.pwbox input { padding-right: 40px; }
+.pwbox .eye { position: absolute; right: 2px; top: 2px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
 @media (max-width: 600px) { .grid2 { grid-template-columns: 1fr; } }

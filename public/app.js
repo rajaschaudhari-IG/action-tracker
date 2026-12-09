@@ -275,7 +275,7 @@
 
   // A password box with a button that shows or hides what was typed.
   function pwField(label, name, auto, extra) {
-    return '<label class="f"><span>' + label + '</span><span class="pw">' +
+    return '<label class="f"><span>' + label + '</span><span class="pwbox">' +
       '<input type="password" name="' + name + '" autocomplete="' + auto + '"' + (extra || '') + ' required>' +
       '<button class="iconbtn eye" type="button" data-act="showpw" aria-label="Show password" aria-pressed="false" title="Show password">' + icon('eye') + '</button>' +
       '</span></label>';
