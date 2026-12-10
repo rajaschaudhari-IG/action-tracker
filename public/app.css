@@ -782,3 +782,32 @@ tr.reveal > td { animation: rise 260ms var(--ease-out) both; }
     select:not([multiple])::picker-icon { transition: none; }
   }
 }
+
+/* ---------- bulk upload: paste grid ----------
+ * A small sheet with the template's columns fixed on top. The row numbers and header stay put while
+ * it scrolls; the cell being edited gets a green outline like a spreadsheet's selection. */
+.xl-wrap { overflow: auto; max-height: min(460px, 60vh); margin-bottom: 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card); }
+.xl { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.xl th, .xl td { padding: 0; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); }
+.xl thead th {
+  position: sticky; top: 0; z-index: 2; padding: 7px 10px; background: var(--raised); color: var(--text-2);
+  font-size: 12px; font-weight: 500; cursor: default; box-shadow: inset 0 -1px 0 var(--line-strong);
+}
+.xl thead th:hover { color: var(--text-2); }
+.xl .xl-n {
+  position: sticky; left: 0; z-index: 1; width: 40px; min-width: 40px; padding: 0 6px; text-align: center;
+  background: var(--raised); color: var(--text-3); font-size: 11px; font-weight: 400; cursor: default; vertical-align: middle;
+}
+.xl thead .xl-n { z-index: 3; }
+.xl tr.filled .xl-n { color: var(--accent); font-weight: 500; }
+.xl tbody tr:last-child td, .xl tbody tr:last-child th { border-bottom: 0; }
+.xl input[type=text] {
+  display: block; width: 100%; min-width: 128px; height: 32px; padding: 0 10px; border: 0; border-radius: 0;
+  background: transparent; font-size: 13px; box-shadow: none; transition: background-color 120ms var(--ease);
+}
+.xl td.wide input[type=text] { min-width: 260px; }
+.xl input[type=text]:hover { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+.xl input[type=text]:focus { position: relative; background: var(--card); border: 0; box-shadow: inset 0 0 0 2px var(--accent); }
+.xl-foot { align-items: center; }
+.xl-foot .sp { flex: 1; }
+#xl-count { font-size: 13px; }

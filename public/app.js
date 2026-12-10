@@ -1561,10 +1561,6 @@
     };
     reader.readAsArrayBuffer(file);
   }
-  function readPaste(text) {
-    var rows = text.replace(/\r/g, '').split('\n').map(function (l) { return l.split('\t'); });
-    parseWorkbook([{ name: '', rows: rows }]);
-  }
 
   function slugKey(label, taken) {
     var base = 'f_' + (label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 36) || 'field');
@@ -1642,13 +1638,115 @@
   var TEMPLATE = ['Department', 'Review date', 'City', 'Business', 'Topic', 'DRI', 'Central team DRI', 'ETA (Closure date)', 'Status', 'Status Comments (DRI)', 'Notes'].join('\t') + '\n' +
     ['Sales', '05-11-2026', 'Pune', 'DIY', 'Share the weekly visit plan', 'Priya Sharma', 'Rahul Mehta', '16-11-2026', 'Picked', 'Draft shared with the team', ''].join('\t');
 
+  // ---------- paste grid: a sheet with the template's fixed headers ----------
+  var GRID_COLS = TEMPLATE.split('\n')[0].split('\t');
+  var GRID_WIDE = { 'Topic': 1, 'Notes': 1, 'Status Comments (DRI)': 1 };
+  var GRID_MIN = 10;
+  function gridRows() { if (!S.grid) S.grid = []; return S.grid; }
+  function rowFilled(r) { return !!r && r.some(function (v) { return String(v || '').trim(); }); }
+  function gridFilled() { return gridRows().filter(rowFilled); }
+  function gridKey(h) {
+    var n = norm(h);
+    var f = S.cfg.fields.filter(function (x) { return norm(x.label) === n; })[0];
+    if (f) return f.key;
+    for (var k in SYN) if (SYN[k].indexOf(n) !== -1) return k;
+    return n;
+  }
+  // Tab-separated text as Excel and Sheets copy it; a quoted cell may hold tabs, line breaks and "".
+  function parseTSV(text) {
+    var s = String(text).replace(/\r\n?/g, '\n').replace(/\n$/, ''), rows = [], row = [], cell = '', q = false;
+    for (var i = 0; i < s.length; i++) {
+      var ch = s[i];
+      if (q) { if (ch === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+      else if (ch === '"' && cell === '') q = true;
+      else if (ch === '\t') { row.push(cell); cell = ''; }
+      else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    row.push(cell); rows.push(row);
+    return rows;
+  }
+  function gridCell(r, c, v) {
+    var cls = GRID_WIDE[GRID_COLS[c]] ? ' class="wide"' : '';
+    var shown = String(v == null ? '' : v);
+    return '<td' + cls + '><input type="text" data-r="' + r + '" data-c="' + c + '" value="' + esc(shown.replace(/\n/g, ' ')) + '"' +
+      (shown.indexOf('\n') !== -1 || shown.length > 40 ? ' title="' + esc(shown) + '"' : '') + ' aria-label="Row ' + (r + 1) + ', ' + esc(GRID_COLS[c]) + '"></td>';
+  }
+  function gridBody() {
+    var g = gridRows(), last = -1;
+    g.forEach(function (r, i) { if (rowFilled(r)) last = i; });
+    var n = Math.max(GRID_MIN, last + 4), out = '';
+    for (var r = 0; r < n; r++) {
+      var row = g[r] || [];
+      out += '<tr' + (rowFilled(row) ? ' class="filled"' : '') + '><th class="xl-n" scope="row">' + (r + 1) + '</th>';
+      for (var c = 0; c < GRID_COLS.length; c++) out += gridCell(r, c, row[c]);
+      out += '</tr>';
+    }
+    return out;
+  }
+  function gridCount() {
+    var n = gridFilled().length;
+    return n ? n + (n === 1 ? ' row' : ' rows') + ' ready' : 'Empty';
+  }
+  function gridHtml() {
+    return '<div class="card"><div class="xl-head"><div><h3>Or paste rows</h3><p class="muted">Copy rows from Excel or Google Sheets, click a cell and paste. ' +
+      'Columns are fixed; if you copy the header row too, columns are matched by name. You can also type or fix cells here.</p></div></div>' +
+      '<div class="xl-wrap"><table class="xl"><thead><tr><th class="xl-n" scope="col"></th>' +
+      GRID_COLS.map(function (h, i) { return '<th scope="col"' + (GRID_WIDE[h] ? ' class="wide"' : '') + '>' + esc(h) + '</th>'; }).join('') +
+      '</tr></thead><tbody id="xl-body">' + gridBody() + '</tbody></table></div>' +
+      '<div class="row xl-foot"><button class="btn primary" data-act="readpaste">' + icon('upload') + 'Read rows</button>' +
+      '<button class="btn" data-act="gridclear">Clear</button><span class="sp"></span><span class="muted" id="xl-count">' + gridCount() + '</span></div></div>';
+  }
+  function gridRefresh(focus) {
+    var body = $('#xl-body');
+    if (!body) return;
+    body.innerHTML = gridBody();
+    var cnt = $('#xl-count');
+    if (cnt) cnt.textContent = gridCount();
+    if (focus) { var el = $('.xl input[data-r="' + focus[0] + '"][data-c="' + focus[1] + '"]'); if (el) el.focus(); }
+  }
+  function gridSet(r, c, v) {
+    var g = gridRows();
+    while (g.length <= r) g.push([]);
+    g[r][c] = v;
+  }
+  function gridPaste(input, text) {
+    var rows = parseTSV(text), r0 = +input.getAttribute('data-r'), c0 = +input.getAttribute('data-c');
+    var cols = null, skipped = [];
+    // A copied header row: place each column under the matching header instead of by position.
+    var known = GRID_COLS.map(gridKey);
+    var head = rows[0].map(gridKey), hits = head.filter(function (k) { return k && known.indexOf(k) !== -1; }).length;
+    if (hits >= 2 && hits >= rows[0].filter(function (h) { return String(h).trim(); }).length / 2) {
+      cols = head.map(function (k, j) { var i = known.indexOf(k); if (i === -1 && String(rows[0][j]).trim()) skipped.push(rows[0][j]); return i; });
+      rows.shift();
+      c0 = 0;
+    }
+    rows.forEach(function (row, i) {
+      row.forEach(function (v, j) {
+        var c = cols ? cols[j] : c0 + j;
+        if (c == null || c < 0 || c >= GRID_COLS.length) return;
+        gridSet(r0 + i, c, String(v).trim());
+      });
+    });
+    var over = !cols && rows.some(function (row) { return c0 + row.length > GRID_COLS.length && row.slice(GRID_COLS.length - c0).some(function (v) { return String(v).trim(); }); });
+    gridRefresh([r0 + Math.max(rows.length - 1, 0), cols ? 0 : c0]);
+    var msg = rows.length + (rows.length === 1 ? ' row' : ' rows') + ' pasted';
+    if (skipped.length) msg += '. Not matched: ' + skipped.join(', ');
+    else if (over) msg += '. Extra columns on the right were left out';
+    toast(msg);
+  }
+  function gridMove(input, dr, dc) {
+    var r = +input.getAttribute('data-r') + dr, c = +input.getAttribute('data-c') + dc;
+    var el = $('.xl input[data-r="' + r + '"][data-c="' + c + '"]');
+    if (el) { el.focus(); el.select(); }
+  }
+
   function viewUpload() {
     var html = '<div class="head"><h1>Bulk upload</h1><span class="sp"></span><button class="btn" data-act="template">Copy template</button></div>';
     if (!S.up) {
-      return html + '<div class="two"><div class="card"><h3>Upload a file</h3><p class="muted">.xlsx, .xls, .csv or .tsv. To move the Action Items sheet over, download it from Google Sheets as .xlsx: each tab becomes a department, a tab with Name and Email columns fills DRI contacts, and summary tabs are skipped.</p>' +
+      return html + '<div class="card"><h3>Upload a file</h3><p class="muted">.xlsx, .xls, .csv or .tsv. To move the Action Items sheet over, download it from Google Sheets as .xlsx: each tab becomes a department, a tab with Name and Email columns fills DRI contacts, and summary tabs are skipped.</p>' +
         '<input type="file" accept=".xlsx,.xls,.csv,.tsv" data-on-change="file"></div>' +
-        '<div class="card"><h3>Or paste rows</h3><p class="muted">Copy rows (with the header row) from Excel or Google Sheets and paste here.</p>' +
-        '<textarea id="paste" rows="7" placeholder="Paste rows, header first"></textarea><div class="row"><button class="btn primary" data-act="readpaste">Read pasted rows</button></div></div></div>';
+        gridHtml();
     }
     var up = S.up, b = buildUpload(), isAP = C.isAdminPlus(S.user);
     var targets = [['ignore', 'Ignore'], ['dept', 'Department']].concat(S.cfg.fields.map(function (f) { return [f.key, f.label]; }),
@@ -1726,7 +1824,7 @@
       var keep = S.up;
       return loadData().then(function () {
         if (total.rejected.length) { keep.result = detail; S.up = keep; }
-        else { S.up = null; S.view = 'items'; }
+        else { S.up = null; S.grid = null; S.view = 'items'; }
         render();
       });
     }).catch(function (e) { fail(e); render(); });
@@ -1990,7 +2088,12 @@
       api('DELETE', '/people/' + encodeURIComponent(el.getAttribute('data-key'))).then(refresh).catch(fail);
     },
     template: function () { copyText(TEMPLATE); },
-    readpaste: function () { var t = $('#paste').value; if (!t.trim()) return toast('Paste some rows first'); readPaste(t); },
+    readpaste: function () {
+      var rows = gridFilled();
+      if (!rows.length) return toast('Paste or type some rows first');
+      parseWorkbook([{ name: '', rows: [GRID_COLS].concat(rows.map(function (r) { return GRID_COLS.map(function (h, i) { return r[i] == null ? '' : r[i]; }); })) }]);
+    },
+    gridclear: function () { S.grid = []; gridRefresh([0, 0]); },
     upreset: function () { S.up = null; render(); },
     doupload: doUpload,
     setreset: function () { S.draft = null; render(); },
@@ -2168,6 +2271,33 @@
     if (!form) return;
     e.preventDefault();
     FORMS[form.getAttribute('data-form')](form, e);
+  });
+  // Paste grid: a block pasted into a cell fills the grid from there; typing is kept as you go.
+  document.addEventListener('paste', function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches('.xl input')) return;
+    var text = (e.clipboardData || window.clipboardData).getData('text/plain') || '';
+    if (!/[\t\n]/.test(text.replace(/\r?\n$/, ''))) return; // one value: an ordinary paste into this cell
+    e.preventDefault();
+    gridPaste(t, text);
+  });
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches('.xl input')) return;
+    gridSet(+t.getAttribute('data-r'), +t.getAttribute('data-c'), t.value);
+    var tr = t.closest('tr'), cnt = $('#xl-count');
+    if (tr) tr.classList.toggle('filled', rowFilled(gridRows()[+t.getAttribute('data-r')]));
+    if (cnt) cnt.textContent = gridCount();
+  });
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches('.xl input') || e.altKey || e.ctrlKey || e.metaKey) return;
+    var atStart = t.selectionStart === 0 && t.selectionEnd === 0, atEnd = t.selectionStart === t.value.length;
+    var mv = e.key === 'Enter' ? [e.shiftKey ? -1 : 1, 0] : e.key === 'ArrowDown' ? [1, 0] : e.key === 'ArrowUp' ? [-1, 0] :
+      e.key === 'ArrowLeft' && atStart ? [0, -1] : e.key === 'ArrowRight' && atEnd ? [0, 1] : null;
+    if (!mv) return;
+    e.preventDefault();
+    gridMove(t, mv[0], mv[1]);
   });
   // Escape closes the form, but not while a dropdown in it is open: then it only closes the list.
   function listOpen() { try { return !!document.querySelector('select:open'); } catch (x) { return false; } } // :open is new; older browsers throw
