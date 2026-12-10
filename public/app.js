@@ -1641,7 +1641,7 @@
   // ---------- paste grid: a sheet with the template's fixed headers ----------
   var GRID_COLS = TEMPLATE.split('\n')[0].split('\t');
   var GRID_WIDE = { 'Topic': 1, 'Notes': 1, 'Status Comments (DRI)': 1 };
-  var GRID_MIN = 10;
+  var GRID_MIN = 100;
   function gridRows() { if (!S.grid) S.grid = []; return S.grid; }
   function rowFilled(r) { return !!r && r.some(function (v) { return String(v || '').trim(); }); }
   function gridFilled() { return gridRows().filter(rowFilled); }
