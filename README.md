@@ -153,7 +153,7 @@ src/
   db.js             Postgres pool, schema (auto-created), config upgrades, first admin
   validate.js       Validation for config, items, notes, people and passwords
   mailer.js         Task emails, digest, outbox for the relay, reading replies over IMAP, the hourly run
-  mailhtml.js       The HTML email template (green header, a card per task, colour-coded ETA); text stays as a fallback
+  mailhtml.js       The HTML email template (dark grey header with a yellow stripe, grey page, a card per task, colour-coded ETA); text stays as a fallback
 shared/core.js      Roles, permissions, default config, due buckets, email text (browser + Node)
 public/
   index.html        Page shell and Content Security Policy

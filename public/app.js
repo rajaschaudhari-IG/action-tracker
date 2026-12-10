@@ -76,6 +76,9 @@
     send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
     eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
     eyeoff: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
+    cal: '<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>',
+    prev: '<path d="m15 18-6-6 6-6"/>', next: '<path d="m9 18 6-6-6-6"/>',
+    close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
     logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
     light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
@@ -84,7 +87,7 @@
     tracker: '<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>'
   };
   function icon(name) {
-    return '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
+    return '<svg class="ico ico-' + name + '" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
   }
   // App mark: a green tile with a yellow tick.
   function logo() {
@@ -201,7 +204,51 @@
     var xy = m.style.transform.match(/-?[\d.]+/g) || [0, 0];
     return { x: +xy[0], y: +xy[1], w: m.offsetWidth, h: m.offsetHeight };
   }
-  window.addEventListener('resize', function () { placeNavMarker(null); });
+  window.addEventListener('resize', function () { placeNavMarker(null); placeSwitchMarks(null); });
+
+  // The same idea for the small switches (DRI / Central team DRI, Light / Dark / System): the
+  // highlight slides from the old choice to the new one. Groups are matched by their label.
+  function switchRects() {
+    var out = {};
+    $$('.seg, .theme').forEach(function (g) {
+      var on = $('[aria-pressed="true"]', g);
+      if (on) out[g.getAttribute('aria-label')] = { x: on.offsetLeft, y: on.offsetTop, w: on.offsetWidth, h: on.offsetHeight };
+    });
+    return out;
+  }
+  function placeSwitchMarks(prev) {
+    $$('.seg, .theme').forEach(function (g) {
+      var on = $('[aria-pressed="true"]', g);
+      if (!on) return;
+      var mark = $('.switch-mark', g);
+      if (!mark) { mark = document.createElement('span'); mark.className = 'switch-mark'; mark.setAttribute('aria-hidden', 'true'); g.insertBefore(mark, g.firstChild); }
+      var to = { x: on.offsetLeft, y: on.offsetTop, w: on.offsetWidth, h: on.offsetHeight };
+      var from = prev && prev[g.getAttribute('aria-label')];
+      var set = function (r) { mark.style.width = r.w + 'px'; mark.style.height = r.h + 'px'; mark.style.transform = 'translate(' + r.x + 'px,' + r.y + 'px)'; };
+      g.classList.add('marked');
+      mark.classList.add('still');
+      var glide = from && !calm() && from.x !== to.x;
+      set(glide ? from : to);
+      void mark.offsetWidth;
+      mark.classList.remove('still');
+      if (glide) set(to);
+    });
+  }
+
+  // Rows opened in a drill-down table slide in under their parent, a few at a time.
+  function revealOpened() {
+    var k = S.opening;
+    S.opening = null;
+    if (!k || calm() || !window.CSS || !CSS.escape) return;
+    var b = $('.drillbtn[data-k="' + CSS.escape(k) + '"]');
+    if (!b || b.getAttribute('aria-expanded') !== 'true') return;
+    var tr = b.closest('tr'), level = function (r) { var m = /lvl(\d)/.exec(r.className); return m ? +m[1] : 0; };
+    var own = level(tr), i = 0;
+    for (var r = tr.nextElementSibling; r && level(r) > own; r = r.nextElementSibling) {
+      r.style.animationDelay = Math.min(i++ * 24, 160) + 'ms';
+      r.classList.add('reveal');
+    }
+  }
 
   /* ================= theme ================= */
   var THEMES = [['light', 'Light'], ['dark', 'Dark'], ['system', 'System']];
@@ -361,7 +408,7 @@
 
     var body = ({ overview: viewOverview, tracker: viewTracker, items: viewItems, board: viewBoard, dri: viewDRI, reminders: viewReminders,
       upload: viewUpload, setup: viewSetup, users: viewUsers })[S.view]();
-    var entering = S.view !== lastView, from = navMarkerRect(), scrollY = window.scrollY, navLeft = ($('.navlist') || {}).scrollLeft || 0;
+    var entering = S.view !== lastView, from = navMarkerRect(), switches = switchRects(), scrollY = window.scrollY, navLeft = ($('.navlist') || {}).scrollLeft || 0;
     lastView = S.view;
 
     $('#app').innerHTML =
@@ -379,12 +426,15 @@
 
     if (navLeft) $('.navlist').scrollLeft = navLeft;
     placeNavMarker(entering ? from : null);
+    placeSwitchMarks(switches);
+    revealOpened();
     if (entering) { window.scrollTo(0, 0); if (S.view === 'overview') countUp(); }
     else if (window.scrollY !== scrollY) window.scrollTo(0, scrollY);
     // Bars grow from zero when the page is opened; later refreshes draw them at once.
     var bars = $$('[data-w]'), setW = function () { bars.forEach(function (el) { el.style.width = Math.max(0, Math.min(100, +el.getAttribute('data-w'))) + '%'; }); };
     if (entering && !calm()) requestAnimationFrame(function () { requestAnimationFrame(setW); }); else setW();
     flashUpdated();
+    if (DP) { var nb = document.getElementById(DP.btn.id); if (nb) { DP.btn = nb; nb.setAttribute('aria-expanded', 'true'); placePicker(); } else closePicker(false); }
     if (focusId) {
       var el = document.getElementById(focusId);
       if (el) { el.focus(); if (caret != null && el.setSelectionRange) try { el.setSelectionRange(caret, caret); } catch (e) { /* ignore */ } }
@@ -601,7 +651,7 @@
         sts.map(function (s) { return '<td class="num">' + (tot.n[s] || 0) + '</td>'; }).join('') +
         '<td class="num">' + tot.overdue + '</td><td class="num">' + tot.total + '</td></tr></tfoot></table></div></section>';
     });
-    return html + (any ? '<p class="muted small">Highlighted: items nobody has picked up yet, and overdue items. Select a number to see those items.</p>' : '<div class="card empty">No action items yet.</div>');
+    return html + (any ? '<p class="muted small table-note">Highlighted: items nobody has picked up yet, and overdue items. Select a number to see those items.</p>' : '<div class="card empty">No action items yet.</div>');
   }
 
   /* ================= filters ================= */
@@ -657,10 +707,200 @@
   function dateRange(key, fromK, toK) {
     var f = fieldOf(key);
     if (!f || f.hidden) return '';
-    return '<span class="drange"><span>' + esc(f.label) + '</span>' +
-      '<input type="date" id="f_' + fromK + '" value="' + esc(S.f[fromK]) + '" data-on-change="filter" data-k="' + fromK + '" aria-label="' + esc(f.label) + ' from">' +
-      '<span>to</span><input type="date" id="f_' + toK + '" value="' + esc(S.f[toK]) + '" data-on-change="filter" data-k="' + toK + '" aria-label="' + esc(f.label) + ' to"></span>';
+    var a = S.f[fromK], b = S.f[toK], on = !!(a || b);
+    return '<span class="drange' + (on ? ' on' : '') + '">' +
+      '<button type="button" class="drange-btn" id="dr_' + fromK + '" data-act="dpick" data-label="' + esc(f.label) + '" data-from="' + fromK + '" data-to="' + toK + '"' +
+      ' aria-haspopup="dialog" aria-expanded="false">' + icon('cal') + '<span class="drange-k">' + esc(f.label) + '</span>' +
+      '<span class="drange-v">' + esc(rangeText(a, b)) + '</span></button>' +
+      (on ? '<button type="button" class="drange-x" data-act="dclear" data-from="' + fromK + '" data-to="' + toK + '" aria-label="Clear ' + esc(f.label) + '" title="Clear">' + icon('close') + '</button>' : '') +
+      '</span>';
   }
+  function rangeText(a, b) {
+    var year = String(S.today || C.todayISO()).slice(0, 4);
+    var d = function (iso) { return iso.slice(0, 4) === year ? C.fmtShort(iso) : C.fmtLong(iso); };
+    if (a && b) return a === b ? d(a) : d(a) + ' – ' + d(b);
+    if (a) return 'From ' + d(a);
+    if (b) return 'Until ' + d(b);
+    return 'Any';
+  }
+
+  /* ================= date range picker =================
+   * One calendar per filter. Press on a day and drag across to pick a range, or click the first
+   * day and then the last. Clicking a day twice picks just that day. Arrow keys move between days,
+   * Enter picks, Escape closes. The chosen range goes into S.f[from] / S.f[to] like before. */
+  var DP = null; // {el, btn, from, to, month, anchor, hover, drag}
+  var WEEK = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+  var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function dpToday() { return S.today || C.todayISO(); }
+  function monthOf(iso) { return iso.slice(0, 7) + '-01'; }
+  function shiftMonth(first, n) {
+    var y = +first.slice(0, 4), m = +first.slice(5, 7) - 1 + n;
+    y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+    return y + '-' + String(m + 1).padStart(2, '0') + '-01';
+  }
+  function openPicker(btn) {
+    if (DP && DP.btn === btn) return closePicker(true);
+    closePicker(false);
+    var from = btn.getAttribute('data-from'), to = btn.getAttribute('data-to');
+    var a = S.f[from] || '', b = S.f[to] || '';
+    var el = document.createElement('div');
+    el.className = 'dp';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', btn.getAttribute('data-label') + ': pick a date range');
+    document.body.appendChild(el);
+    DP = { el: el, btn: btn, from: from, to: to, a: a, b: b, month: monthOf(a || b || dpToday()), anchor: '', hover: '', drag: false, label: btn.getAttribute('data-label') };
+    btn.setAttribute('aria-expanded', 'true');
+    drawPicker();
+    placePicker();
+    var focus = $('.dp-day[data-d="' + (a || dpToday()) + '"]', el) || $('.dp-day:not(.out)', el);
+    if (focus) focus.focus({ preventScroll: true });
+    el.addEventListener('pointerdown', dpDown);
+    el.addEventListener('pointermove', dpMove);
+    el.addEventListener('pointerup', dpUp);
+    el.addEventListener('pointercancel', dpUp);
+    el.addEventListener('click', dpClick);
+    el.addEventListener('keydown', dpKey);
+  }
+  function closePicker(returnFocus) {
+    if (!DP) return;
+    var d = DP; DP = null;
+    d.btn.setAttribute('aria-expanded', 'false');
+    if (returnFocus && d.btn.isConnected) d.btn.focus();
+    if (calm()) { d.el.remove(); return; }
+    d.el.classList.add('closing');
+    setTimeout(function () { d.el.remove(); }, 120);
+  }
+  function placePicker() {
+    if (!DP) return;
+    var r = DP.btn.getBoundingClientRect(), el = DP.el, w = el.offsetWidth, h = el.offsetHeight;
+    var left = Math.min(Math.max(8, r.left), window.innerWidth - w - 8);
+    var below = r.bottom + 6, above = r.top - h - 6;
+    // Below the button if it fits, else above, else as low as the window allows.
+    var top = below + h <= window.innerHeight - 8 ? below : above >= 8 ? above : Math.max(8, window.innerHeight - h - 8);
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    el.classList.toggle('up', top < r.top);
+  }
+  // The range shown: the one being picked (anchor to hover) or the one already set.
+  function shownRange() {
+    if (DP.anchor) {
+      var h = DP.hover || DP.anchor;
+      return DP.anchor <= h ? [DP.anchor, h] : [h, DP.anchor];
+    }
+    return [DP.a || DP.b, DP.b || DP.a];
+  }
+  function drawPicker() {
+    var first = DP.month, today = dpToday();
+    var dow = (new Date(first + 'T00:00:00Z').getUTCDay() + 6) % 7;
+    var start = C.addDays(first, -dow), html = '';
+    html += '<div class="dp-head"><button type="button" class="iconbtn" data-dp="prev" aria-label="Previous month">' + icon('prev') + '</button>' +
+      '<b aria-live="polite">' + MONTH_NAMES[+first.slice(5, 7) - 1] + ' ' + first.slice(0, 4) + '</b>' +
+      '<button type="button" class="iconbtn" data-dp="next" aria-label="Next month">' + icon('next') + '</button></div>' +
+      '<div class="dp-grid" role="grid">' + WEEK.map(function (w) { return '<span class="dp-wd">' + w + '</span>'; }).join('');
+    for (var i = 0; i < 42; i++) {
+      var d = C.addDays(start, i);
+      html += '<button type="button" class="dp-day' + (d.slice(0, 7) !== first.slice(0, 7) ? ' out' : '') + (d === today ? ' today' : '') +
+        '" data-d="' + d + '" tabindex="-1" aria-label="' + C.fmtLong(d) + '"><span>' + (+d.slice(8, 10)) + '</span></button>';
+    }
+    html += '</div><div class="dp-foot">' +
+      [['week', 'This week'], ['7', 'Last 7 days'], ['month', 'This month'], ['next7', 'Next 7 days']].map(function (p) {
+        return '<button type="button" class="chip" data-dp="' + p[0] + '">' + p[1] + '</button>';
+      }).join('') + '</div><p class="dp-hint">Drag across days, or click the first and last day.</p>';
+    DP.el.innerHTML = html;
+    paintPicker();
+  }
+  // Only classes change while dragging, so the grid never re-renders under the pointer.
+  function paintPicker() {
+    var r = shownRange(), a = r[0], b = r[1], picking = !!DP.anchor;
+    $$('.dp-day', DP.el).forEach(function (el) {
+      var d = el.getAttribute('data-d'), inside = a && b && d >= a && d <= b;
+      el.classList.toggle('in', !!inside);
+      el.classList.toggle('start', d === a);
+      el.classList.toggle('end', d === b);
+      el.classList.toggle('picking', picking);
+      el.setAttribute('aria-selected', inside ? 'true' : 'false');
+    });
+    var dw = $('.dp-day:not(.out)', DP.el);
+    $$('.dp-day', DP.el).forEach(function (el) { el.tabIndex = -1; });
+    var f = $('.dp-day[data-d="' + (DP.hover || a || dpToday()) + '"]', DP.el) || dw;
+    if (f) f.tabIndex = 0;
+  }
+  function dayAt(e) {
+    var t = document.elementFromPoint(e.clientX, e.clientY);
+    return t && t.closest && t.closest('.dp-day');
+  }
+  // Press: the first day starts a pick, or a pick already waiting for its last day ends here.
+  function dpDown(e) {
+    var day = e.target.closest('.dp-day');
+    if (!day || e.button > 0) return;
+    e.preventDefault(); // no text selection while dragging
+    var d = day.getAttribute('data-d');
+    if (DP.anchor && !DP.drag) return commitPicker(DP.anchor, d); // click-click: this is the last day
+    DP.anchor = d; DP.hover = d; DP.drag = true; DP.moved = false;
+    try { DP.el.setPointerCapture(e.pointerId); } catch (x) { /* older browsers */ }
+    paintPicker();
+  }
+  function dpMove(e) {
+    if (!DP || !DP.anchor) return;
+    var day = DP.drag ? dayAt(e) : e.target.closest('.dp-day');
+    if (!day || !DP.el.contains(day)) return;
+    var d = day.getAttribute('data-d');
+    if (d === DP.hover) return;
+    DP.hover = d;
+    if (DP.drag && d !== DP.anchor) DP.moved = true;
+    paintPicker();
+  }
+  // Release: after a drag the range is done; after a plain click wait for the last day.
+  function dpUp() {
+    if (!DP || !DP.drag) return;
+    DP.drag = false;
+    if (DP.moved) return commitPicker(DP.anchor, DP.hover);
+    if (DP.anchor.slice(0, 7) !== DP.month.slice(0, 7)) { DP.month = monthOf(DP.anchor); drawPicker(); }
+  }
+  function dpClick(e) {
+    var b = DP && e.target.closest('[data-dp]');
+    if (b) dpAction(b.getAttribute('data-dp'));
+  }
+  function dpAction(what) {
+    var t = dpToday(), dow = (new Date(t + 'T00:00:00Z').getUTCDay() + 6) % 7;
+    if (what === 'prev' || what === 'next') { DP.month = shiftMonth(DP.month, what === 'prev' ? -1 : 1); drawPicker(); return; }
+    if (what === 'week') return commitPicker(C.addDays(t, -dow), C.addDays(t, 6 - dow));
+    if (what === '7') return commitPicker(C.addDays(t, -6), t);
+    if (what === 'next7') return commitPicker(t, C.addDays(t, 6));
+    if (what === 'month') { var f = monthOf(t); return commitPicker(f, C.addDays(shiftMonth(f, 1), -1)); }
+  }
+  function dpKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); return closePicker(true); }
+    var day = e.target.closest && e.target.closest('.dp-day');
+    var step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+    if (day && step) {
+      e.preventDefault();
+      var d = C.addDays(day.getAttribute('data-d'), step);
+      if (d.slice(0, 7) !== DP.month.slice(0, 7)) { DP.month = monthOf(d); drawPicker(); }
+      if (DP.anchor) { DP.hover = d; paintPicker(); }
+      var next = $('.dp-day[data-d="' + d + '"]', DP.el);
+      if (next) { $$('.dp-day', DP.el).forEach(function (x) { x.tabIndex = -1; }); next.tabIndex = 0; next.focus(); }
+    } else if (day && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      var dd = day.getAttribute('data-d');
+      if (!DP.anchor) { DP.anchor = dd; DP.hover = dd; paintPicker(); } else commitPicker(DP.anchor, dd);
+    }
+  }
+  function commitPicker(x, y) {
+    var a = x <= y ? x : y, b = x <= y ? y : x;
+    S.f[DP.from] = a; S.f[DP.to] = b;
+    var id = DP.btn.id;
+    closePicker(false);
+    render();
+    var again = document.getElementById(id);
+    if (again) again.focus();
+  }
+  document.addEventListener('pointerdown', function (e) {
+    if (DP && !DP.el.contains(e.target) && !DP.btn.contains(e.target)) closePicker(false);
+  }, true);
+  document.addEventListener('keydown', function (e) { if (DP && e.key === 'Escape') closePicker(true); });
+  window.addEventListener('resize', function () { placePicker(); });
+  window.addEventListener('scroll', function () { placePicker(); }, true);
   // The same filters on every page: Department, City, Business, DRI, Central team DRI, Status,
   // Review date range and ETA range. `extra` adds page-specific controls in front.
   function filterBar(extra) {
@@ -1403,7 +1643,7 @@
       (b.newFields.length ? '<li>New fields to add: ' + esc(b.newFields.map(function (f) { return f.label + ' (' + f.type + ')'; }).join(', ')) + '</li>' : '') +
       (b.people.length ? '<li>' + uniq(b.people.map(function (p) { return C.personKey(p.name); })).length + ' DRI contacts will be saved (only empty email or phone is filled in)</li>' : '') +
       '</ul>' + (b.hasTopic ? '' : '<p class="err">Map one column to ' + esc(fieldOf('topic').label) + '.</p>') +
-      '<label class="small"><input type="checkbox" data-on-change="notify"' + (up.notify ? ' checked' : '') + '> Email each DRI about these as new tasks (3 hours from now). Leave off when moving existing items over from the sheet.</label>' +
+      '<label class="check"><input type="checkbox" data-on-change="notify"' + (up.notify ? ' checked' : '') + '> Email each DRI about these as new tasks (3 hours from now). Leave off when moving existing items over from the sheet.</label>' +
       '<div class="row"><button class="btn primary" data-act="doupload"' + (b.items.length ? '' : ' disabled') + '>Upload ' + b.items.length + ' items</button></div></div>';
 
     if (b.items.length) {
@@ -1494,8 +1734,8 @@
         '<td>' + (f.type === 'select' ? '<input type="text" value="' + esc((f.options || []).join(', ')) + '" data-on-input="fopts" data-i="' + i + '" placeholder="Option 1, Option 2">' : '') + '</td>' +
         '<td class="row">' + (f.key === 'topic' ? '<span class="muted small">Always required</span>' :
           (f.key === 'f_assigned' ? '<span class="muted small">Filled in automatically</span>' :
-            '<label class="small"><input type="checkbox" data-on-change="freq" data-i="' + i + '"' + (f.required ? ' checked' : '') + '> Required</label>') +
-          '<label class="small"><input type="checkbox" data-on-change="fhide" data-i="' + i + '"' + (f.hidden ? ' checked' : '') + '> Hidden</label>') + '</td>' +
+            '<label class="check inline small"><input type="checkbox" data-on-change="freq" data-i="' + i + '"' + (f.required ? ' checked' : '') + '> Required</label>') +
+          '<label class="check inline small"><input type="checkbox" data-on-change="fhide" data-i="' + i + '"' + (f.hidden ? ' checked' : '') + '> Hidden</label>') + '</td>' +
         '<td class="row"><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="-1" aria-label="Move up">' + icon('up') + '</button><button class="btn sm" data-act="fmove" data-i="' + i + '" data-d="1" aria-label="Move down">' + icon('down') + '</button></td>' +
         '<td>' + (f.builtin ? '<span class="muted small">built-in</span>' : '<button class="btn sm danger" data-act="fdel" data-i="' + i + '">Delete</button>') + '</td></tr>';
     }).join('');
@@ -1537,7 +1777,7 @@
       '<div class="row"><button class="btn" data-act="ruleadd">' + icon('plus') + 'Add an email</button></div>' +
       '<p class="muted small">ETA emails skip finished and on-hold tasks. Replies to these emails are added to the task as status notes.</p>' +
       '<h4>Daily digest</h4>' +
-      '<label><input type="checkbox" data-on-change="digeston"' + (d.digest.on ? ' checked' : '') + '> Send each DRI one email with all their open items</label>' +
+      '<label class="check"><input type="checkbox" data-on-change="digeston"' + (d.digest.on ? ' checked' : '') + '> Send each DRI one email with all their open items</label>' +
       '<div class="f"><span>On these days</span><div>' + DAY_NAMES.map(function (n, i) {
         var on = d.digest.days.indexOf(i) !== -1;
         return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="digestday" data-d="' + i + '" aria-pressed="' + on + '">' + n + '</button>';
@@ -1548,7 +1788,7 @@
       '<label class="f"><span>"Due soon" means within this many days</span><input type="number" min="0" max="30" value="' + esc(d.soonDays) + '" data-on-input="soondays"></label>' +
       '<label class="f"><span>Default ETA for a new task (days from today, 0 = none)</span><input type="number" min="0" max="365" value="' + esc(d.defaultEtaDays) + '" data-on-input="etadays"></label>' +
       '<label class="f"><span>Signed as</span><input type="text" value="' + esc(d.sender) + '" data-on-input="sender" maxlength="80"></label></div>' +
-      '<label><input type="checkbox" data-on-change="inclater"' + (d.includeLater ? ' checked' : '') + '> Include items not yet urgent in the digest</label></div>';
+      '<label class="check"><input type="checkbox" data-on-change="inclater"' + (d.includeLater ? ' checked' : '') + '> Include items not yet urgent in the digest</label></div>';
   }
   function saveSetup() {
     var d = S.draft, renames = {}, statusRenames = {};
@@ -1671,7 +1911,9 @@
       S.view = 'items'; render();
     },
     setby: function (el) { S.by = el.getAttribute('data-by'); render(); },
-    tog: function (el) { var k = el.getAttribute('data-k'); if (S.open[k]) delete S.open[k]; else S.open[k] = 1; render(); },
+    dpick: function (el) { openPicker(el); },
+    dclear: function (el) { S.f[el.getAttribute('data-from')] = ''; S.f[el.getAttribute('data-to')] = ''; render(); var b = document.getElementById('dr_' + el.getAttribute('data-from')); if (b) b.focus(); },
+    tog: function (el) { var k = el.getAttribute('data-k'); if (S.open[k]) delete S.open[k]; else { S.open[k] = 1; S.opening = k; } render(); },
     togall: function () {
       var ds = visibleDeptList(), all = ds.every(function (d) { return S.open['d:' + d]; });
       S.open = {}; if (!all) ds.forEach(function (d) { S.open['d:' + d] = 1; }); render();
