@@ -811,3 +811,21 @@ tr.reveal > td { animation: rise 260ms var(--ease-out) both; }
 .xl-foot { align-items: center; }
 .xl-foot .sp { flex: 1; }
 #xl-count { font-size: 13px; }
+
+/* ---------- file picker: the browser's grey button drawn as one of ours ---------- */
+input[type=file] { max-width: 100%; color: var(--text-3); font-size: 13px; cursor: pointer; }
+input[type=file]::file-selector-button {
+  height: 36px; margin-right: 12px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 8px;
+  background: var(--card); color: var(--text); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease), transform 120ms var(--ease);
+}
+@media (hover: hover) {
+  input[type=file]:hover::file-selector-button {
+    background: color-mix(in srgb, var(--accent-soft) 70%, var(--card)); color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+}
+input[type=file]:active::file-selector-button { transform: scale(0.97); transition-duration: 60ms; }
+input[type=file]:focus-visible { outline: none; }
+input[type=file]:focus-visible::file-selector-button { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
