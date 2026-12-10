@@ -6,7 +6,7 @@
 const Core = require('../shared/core');
 
 const C = {
-  green: '#1a7f4b', greenSoft: '#e6f3ec', yellow: '#f2c230', yellowSoft: '#fdf3d1', yellowInk: '#5b4400', head: '#212121',
+  green: '#2e9264', greenSoft: '#e6f3ec', yellow: '#f2cd31', yellowSoft: '#fdf3d1', yellowInk: '#5b4400', head: '#212121',
   page: '#cccccc', card: '#ffffff', text: '#1a1a1a', text2: '#3d3d3d', text3: '#555555',
   line: '#e0e0e0', raised: '#f4f4f4', foot: '#3d3d3d',
   late: '#d64545', lateSoft: '#fbe9e9', today: '#c2700e', todaySoft: '#fbefe0',

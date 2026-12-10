@@ -92,8 +92,8 @@
   // App mark: a green tile with a yellow tick.
   function logo() {
     return '<svg class="logo" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<rect x="1" y="1" width="22" height="22" rx="6" fill="#1a7f4b"/>' +
-      '<path d="m6.5 12.5 3.5 3.5 7.5-8" fill="none" stroke="#f2c230" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      '<rect x="1" y="1" width="22" height="22" rx="6" fill="#2e9264"/>' +
+      '<path d="m6.5 12.5 3.5 3.5 7.5-8" fill="none" stroke="#f2cd31" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
   function lastNote(it) {
     var n = (it.notes || []).filter(function (x) { return x.text; })[0];
@@ -1180,16 +1180,35 @@
       '<button class="btn" data-act="close">Close</button></div>');
   }
 
+  // The last new item's fields, all but the topic, so the next new item starts from them: in a
+  // meeting each task usually shares the department, DRI, dates and so on. Kept for this tab only.
+  var LAST_NEW = 'tracker.lastNew';
+  function lastNew() {
+    try { var x = JSON.parse(sessionStorage.getItem(LAST_NEW) || 'null'); return x && x.v ? x : null; } catch (e) { return null; }
+  }
+  function rememberNew(dept, v) {
+    var keep = {};
+    Object.keys(v).forEach(function (k) { if (k !== 'topic' && k !== 'f_assigned') keep[k] = v[k]; });
+    try { sessionStorage.setItem(LAST_NEW, JSON.stringify({ dept: dept, v: keep })); } catch (e) { /* storage off: no pre-fill */ }
+  }
+  function forgetNew() { try { sessionStorage.removeItem(LAST_NEW); } catch (e) { /* nothing to forget */ } }
+
   function openEditor(it) {
     var depts = editableDepts();
     if (!depts.length) return toast('You have no departments you can edit');
     var etaDays = S.cfg.defaultEtaDays == null ? 7 : S.cfg.defaultEtaDays;
-    // A new task starts with today's review date and an ETA a week out (Setup → Default ETA).
-    var v = it ? it.v : { created: S.today, status: statusOptions()[0], due: etaDays > 0 ? C.addDays(S.today, etaDays) : '' };
-    var dept = it ? it.dept : (S.f.dept && depts.indexOf(S.f.dept) !== -1 ? S.f.dept : depts[0]);
+    var last = it ? null : lastNew();
+    // A new task starts from the last one added, or else with today's review date and an ETA
+    // a week out (Setup → Default ETA).
+    var v = it ? it.v : last ? Object.assign({}, last.v, { topic: '' })
+      : { created: S.today, status: statusOptions()[0], due: etaDays > 0 ? C.addDays(S.today, etaDays) : '' };
+    var dept = it ? it.dept : last && depts.indexOf(last.dept) !== -1 ? last.dept
+      : (S.f.dept && depts.indexOf(S.f.dept) !== -1 ? S.f.dept : depts[0]);
     var fields = S.cfg.fields.filter(function (f) { return !f.hidden || f.key === 'topic'; });
     function label(f) { return esc(f.label) + (f.required ? ' <i class="req" aria-hidden="true">*</i>' : ''); }
     openModal('<form data-form="item" data-id="' + (it ? it.id : '') + '"><h2>' + (it ? 'Edit item' : 'New action item') + '</h2>' +
+      (last ? '<p class="prefill">' + icon('copy') + '<span>Filled in from your last item. Only the topic is new.</span>' +
+        '<button type="button" class="linkbtn" data-act="freshnew">Start blank</button></p>' : '') +
       '<div class="fgrid"><label class="f"><span>Department <i class="req" aria-hidden="true">*</i></span><select name="dept">' + depts.map(function (d) {
         return '<option' + (d === dept ? ' selected' : '') + '>' + esc(d) + '</option>';
       }).join('') + '</select></label>' +
@@ -1205,7 +1224,13 @@
       }).join('') + '</div>' +
       noteBox(false) + '<div class="err"></div>' + history(it) +
       '<div class="foot">' + (it ? '<button class="btn danger" type="button" data-act="delitem" data-id="' + it.id + '">Delete</button><span class="sp"></span>' : '') +
-      '<button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>', true);
+      '<button class="btn" type="button" data-act="close">Cancel</button>' +
+      // For a new item, "Save and add another" comes first, so Enter in a field saves and opens the next one.
+      (it ? '' : '<button class="btn" type="submit" data-again>' + icon('plus') + 'Save and add another</button>') +
+      '<button class="btn primary" type="submit">Save</button></div></form>', true);
+    // The topic is the one field that changes between tasks, so start there.
+    var topic = $('#modal-root [name="v_topic"]');
+    if (topic && !it) topic.focus();
   }
 
   function readFormValues(form) {
@@ -1221,14 +1246,24 @@
     return v;
   }
 
-  function saveItemForm(form) {
+  function saveItemForm(form, e) {
     var err = $('.err', form), id = form.getAttribute('data-id');
+    // Enter in a field counts as the first submit button, as browsers do.
+    var by = (e && e.submitter) || $('button[type=submit]', form);
+    var again = !id && !!(by && by.hasAttribute('data-again'));
     var note = form.note.value.trim();
     if (C.countWords(note) > 500) { err.textContent = 'Notes are limited to 500 words'; return; }
+    if (form.busy) return; // a double press must not add the task twice
+    form.busy = true;
     var body = { dept: form.dept.value, v: readFormValues(form), note: note };
     var p = id ? api('PUT', '/items/' + id, body) : api('POST', '/items', body);
-    p.then(function (d) { flashId = id || (d && d.item && d.item.id); closeModal(); toast(id ? 'Saved' : 'Item added'); return refresh(); })
-      .catch(function (e) { err.textContent = e.message; });
+    p.then(function (d) {
+      flashId = id || (d && d.item && d.item.id);
+      if (!id) rememberNew(body.dept, body.v);
+      if (again) { openEditor(null); toast('Item added. Next one is ready.'); }
+      else { closeModal(); toast(id ? 'Saved' : 'Item added'); }
+      return refresh();
+    }).catch(function (x) { form.busy = false; err.textContent = x.message; });
   }
 
   function openStatus(id, preset) {
@@ -1888,7 +1923,7 @@
       setTheme(next);
       toast('Theme: ' + THEMES[order.indexOf(next)][1]);
     },
-    logout: function () { api('POST', '/auth/logout').catch(function () {}).then(function () { setToken(''); S.user = null; S.users = null; S.draft = null; renderLogin(); }); },
+    logout: function () { api('POST', '/auth/logout').catch(function () {}).then(function () { setToken(''); S.user = null; S.users = null; S.draft = null; forgetNew(); renderLogin(); }); },
     chpw: function () { renderChangePassword(false); },
     showpw: function (el) {
       var input = el.parentNode.querySelector('input'), show = input.type === 'password';
@@ -1920,6 +1955,7 @@
     },
     open: function (el) { openItem(el.getAttribute('data-id')); },
     new: function () { openEditor(null); },
+    freshnew: function () { forgetNew(); openEditor(null); },
     status: function (el) { openStatus(el.getAttribute('data-id')); },
     sort: function (el) {
       var k = el.getAttribute('data-k');
@@ -2131,9 +2167,16 @@
     var form = e.target.closest('[data-form]');
     if (!form) return;
     e.preventDefault();
-    FORMS[form.getAttribute('data-form')](form);
+    FORMS[form.getAttribute('data-form')](form, e);
   });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && modalOpen()) closeModal(); });
+  // Escape closes the form, but not while a dropdown in it is open: then it only closes the list.
+  function listOpen() { try { return !!document.querySelector('select:open'); } catch (x) { return false; } } // :open is new; older browsers throw
+  var listWasOpen = false;
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') listWasOpen = listOpen(); }, true);
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || !modalOpen() || e.defaultPrevented || listWasOpen || listOpen() || DP) return;
+    closeModal();
+  });
 
   // Board drag and drop
   var dragId = null;

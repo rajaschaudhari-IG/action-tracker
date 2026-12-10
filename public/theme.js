@@ -24,7 +24,7 @@
     root.setAttribute('data-theme', dark ? 'dark' : 'light');
     root.setAttribute('data-theme-pref', p);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#141414' : '#cccccc');
+    if (meta) meta.setAttribute('content', dark ? '#141414' : '#4ba484');
   }
   function set(p) {
     mem = p === 'system' ? null : p;

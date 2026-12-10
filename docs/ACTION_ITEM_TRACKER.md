@@ -222,7 +222,7 @@ action-tracker/
 │   ├── db.js            pg pool, schema (auto-created at startup), config get/save, version-2 config migration, first-admin bootstrap
 │   ├── validate.js      Cleans config (including email rules), items, notes and contacts; HttpError
 │   ├── mailer.js        Daily digest, per-task emails (collated per review), the outbox for the relay, reading replies over IMAP, and the hourly run (runHourly)
-│   └── mailhtml.js      HTML template for every email: grey page, dark grey header with a yellow stripe, a card per task coloured by ETA, a reply-help box and an "Open the tracker" button
+│   └── mailhtml.js      HTML template for every email: grey page, dark grey header with a yellow stripe, a card per task with a coloured ETA pill, a reply-help box and an "Open the tracker" button
 ├── shared/
 │   └── core.js          Roles, permissions, default config, dates, due buckets, reminder text (works in browser and Node)
 ├── public/

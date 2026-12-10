@@ -8,39 +8,39 @@
 :root {
   color-scheme: light;
   /* Brand palette: green and yellow */
-  --brand-green: #2ba36b;
-  --brand-yellow: #f2c230;
-  /* Neutral grey page (#cccccc) with white cards; green and yellow are the only colours. */
-  --side: #e0e0e0;
-  --bg: #cccccc;
+  --brand-green: #4ba484;   /* exact logo green */
+  --brand-yellow: #f2cd31;  /* exact logo yellow */
+  /* Light: soft green-white page with white cards (the original palette). */
+  --side: #f1f6f2;
+  --bg: #f7f9f7;
   --card: #ffffff;
-  --raised: #efefef;
-  --text: #1a1a1a;
-  --text-2: #3d3d3d;
-  --text-3: #4f4f4f;
-  --line: rgba(0, 0, 0, 0.1);
-  --line-strong: rgba(0, 0, 0, 0.2);
-  --accent: #1a7f4b;        /* brand green, deepened for text and buttons */
+  --raised: #edf3ee;
+  --text: #14211a;
+  --text-2: #4a5a51;
+  --text-3: #66756c;
+  --line: rgba(20, 33, 26, 0.09);
+  --line-strong: rgba(20, 33, 26, 0.16);
+  --accent: #2e9264;        /* the deeper green where the logo's arms cross; for text and buttons */
   --accent-ink: #ffffff;
-  --accent-soft: rgba(43, 163, 107, 0.12);
-  --accent-2: #f2c230;      /* brand yellow */
-  --accent-2-soft: rgba(242, 194, 48, 0.22);
+  --accent-soft: rgba(75, 164, 132, 0.12);
+  --accent-2: #f2cd31;      /* brand yellow */
+  --accent-2-soft: rgba(242, 205, 49, 0.22);
   --accent-2-ink: #5b4400;
   --late: #d64545;
   --today: #c2700e;
   --soon: #a87a00;
-  --done: #1f9254;
-  --later: #8a8a8a;
-  --s-done: #2ba36b;
-  --s-open: #d6d6d6;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 1px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 12px rgba(0, 0, 0, 0.08);
-  --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.08), 0 18px 40px rgba(0, 0, 0, 0.18);
+  --done: #2e9264;
+  --later: #9aa59f;
+  --s-done: #4ba484;
+  --s-open: #dbe5de;
+  --shadow-sm: 0 1px 2px rgba(20, 33, 26, 0.05), 0 1px 1px rgba(20, 33, 26, 0.03);
+  --shadow-md: 0 1px 2px rgba(20, 33, 26, 0.04), 0 4px 12px rgba(20, 33, 26, 0.06);
+  --shadow-lg: 0 2px 6px rgba(20, 33, 26, 0.05), 0 18px 40px rgba(20, 33, 26, 0.14);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%234f4f4f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
-  --scrim: rgba(0, 0, 0, 0.4);
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2366756c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  --scrim: rgba(14, 26, 19, 0.36);
   --display: "Alata", "Roboto", system-ui, sans-serif; /* headings */
   --sans: "Roboto", system-ui, -apple-system, "Segoe UI", Arial, sans-serif; /* everything else */
   --mono: "Roboto Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -59,18 +59,18 @@
   --text-3: #959595;
   --line: rgba(255, 255, 255, 0.08);
   --line-strong: rgba(255, 255, 255, 0.16);
-  --accent: #3dbb7c;
+  --accent: #4ba484;
   --accent-ink: #062012;
-  --accent-soft: rgba(61, 187, 124, 0.16);
-  --accent-2: #f2c230;
-  --accent-2-soft: rgba(242, 194, 48, 0.16);
+  --accent-soft: rgba(75, 164, 132, 0.16);
+  --accent-2: #f2cd31;
+  --accent-2-soft: rgba(242, 205, 49, 0.16);
   --accent-2-ink: #f6d572;
   --late: #f27b7b;
   --today: #f0a35a;
   --soon: #e3b84a;
-  --done: #3dbb7c;
+  --done: #4ba484;
   --later: #7a7a7a;
-  --s-done: #2ba36b;
+  --s-done: #4ba484;
   --s-open: #363636;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 16px rgba(0, 0, 0, 0.3);
@@ -79,7 +79,7 @@
   --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23959595' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
 }
 :root[data-theme="dark"] .btn.primary { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.18); }
-:root[data-theme="dark"] .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, white); box-shadow: 0 2px 10px rgba(61, 187, 124, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.18); }
+:root[data-theme="dark"] .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, white); box-shadow: 0 2px 10px rgba(75, 164, 132, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.18); }
 :root[data-theme="dark"] .nav-mark, :root[data-theme="dark"] .navlist:not(.marked) .nav.on { background: var(--raised); }
 :root[data-theme="dark"] .matrix td.hot { background: color-mix(in srgb, var(--late) 12%, transparent); }
 
@@ -182,10 +182,10 @@ ul { margin: 0 0 12px; padding-left: 20px; }
 .btn:active { transform: scale(0.97); transition-duration: 60ms; }
 .btn.primary {
   background: var(--accent); border-color: color-mix(in srgb, var(--accent) 80%, black); color: var(--accent-ink);
-  box-shadow: 0 1px 2px rgba(26, 127, 75, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: 0 1px 2px rgba(46, 146, 100, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .btn.primary .ico { color: currentColor; }
-.btn.primary:hover { background: color-mix(in srgb, var(--accent) 90%, black); box-shadow: 0 2px 8px rgba(26, 127, 75, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14); }
+.btn.primary:hover { background: color-mix(in srgb, var(--accent) 90%, black); box-shadow: 0 2px 8px rgba(46, 146, 100, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14); }
 .btn.danger { color: var(--late); }
 .btn.danger:hover { background: color-mix(in srgb, var(--late) 8%, var(--card)); border-color: color-mix(in srgb, var(--late) 40%, transparent); }
 .btn.sm { height: 28px; padding: 0 8px; gap: 6px; font-size: 13px; border-radius: 6px; }
@@ -579,7 +579,12 @@ td:last-child { min-width: 200px; }
 @keyframes fade-in { to { opacity: 1; } }
 
 /* ---------- login ---------- */
-/* Plain grey behind the login card. */
+/* Light theme: a soft green glow behind the login card. */
+:root:not([data-theme="dark"]) body:has(.login:not(.modal *)) {
+  background:
+    radial-gradient(900px 480px at 50% -10%, color-mix(in srgb, var(--accent-soft) 90%, transparent), transparent 70%),
+    var(--bg);
+}
 .login { box-shadow: var(--shadow-lg); animation: pop 480ms var(--ease-out); }
 
 /* ---------- reduced motion: keep fades and colour, drop movement ---------- */
@@ -631,6 +636,28 @@ tr.reveal > td { animation: rise 260ms var(--ease-out) both; }
 /* The toast arrives with a little lift and leaves faster than it came. */
 .toast { transform: translate(-50%, 10px) scale(0.98); transition: opacity 140ms var(--ease-in), transform 140ms var(--ease-in); }
 .toast.on { transform: translate(-50%, 0) scale(1); transition: opacity 200ms var(--ease-out), transform 260ms var(--ease-out); }
+
+/* Hover: every button and tab picks up the brand green. Only on devices with a real pointer,
+ * so a tap on a phone does not leave a control stuck green. Red (danger) buttons stay red. */
+@media (hover: hover) {
+  .btn:not(.primary):not(.danger):hover {
+    background: color-mix(in srgb, var(--accent-soft) 70%, var(--card)); color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  .btn:not(.primary):not(.danger):hover .ico { color: var(--accent); }
+  .nav:not(.on):hover { background: var(--accent-soft); color: var(--accent); }
+  .nav:not(.on):hover .ico { color: var(--accent); }
+  .iconbtn:hover { background: var(--accent-soft); color: var(--accent); }
+  .chip:not(.on):hover { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+  .seg button:not(.on):hover, .themebtn:not([aria-pressed="true"]):hover { color: var(--accent); }
+  .drange:not(.on):hover, select:hover { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+  .drange-btn:hover .ico, .drange-btn:hover .drange-k { color: var(--accent); }
+  .drange-x:hover { background: var(--accent-soft); color: var(--accent); }
+  .dp-day:not(.start):not(.end):hover > span { background: var(--accent-soft); color: var(--accent); }
+  .cellbtn:hover { background: var(--accent-soft); color: var(--accent); }
+  th:hover { color: var(--accent); }
+  .linkbtn:hover { color: color-mix(in srgb, var(--accent) 80%, var(--text)); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .switch-mark { transition: none; }
@@ -692,3 +719,66 @@ tr.reveal > td { animation: rise 260ms var(--ease-out) both; }
   transition: background-color 150ms var(--ease);
 }
 .pchip-x:hover, .pchip-x:focus-visible { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+
+/* ---------- new item: pre-filled from the last one ---------- */
+.prefill {
+  display: flex; align-items: center; gap: 8px; margin: -4px 0 16px; padding: 8px 12px; border-radius: 8px;
+  background: var(--accent-soft); color: var(--text-2); font-size: 13px; line-height: 18px;
+}
+.prefill .ico { width: 16px; height: 16px; flex: none; color: var(--accent); }
+.prefill span { flex: 1; }
+.prefill .linkbtn { white-space: nowrap; }
+
+/* ---------- dropdowns ----------
+ * Where the browser allows it (Chrome and Edge 135+), the open list is drawn in the tracker's own
+ * colours instead of the system's blue: a card that drops in, green hover, a green tick on the
+ * chosen option, and a chevron that turns over while open. Other browsers keep their own list. */
+@supports (appearance: base-select) {
+  select:not([multiple]), ::picker(select) { appearance: base-select; }
+  select:not([multiple]) {
+    display: inline-flex; align-items: center; gap: 8px; padding-right: 10px; background-image: none;
+  }
+  select:not([multiple])::picker-icon {
+    content: ""; flex: none; width: 14px; height: 14px; margin-inline-start: auto;
+    background: var(--chev) center / 14px no-repeat; transition: rotate 220ms var(--ease-out);
+  }
+  select:not([multiple]):open::picker-icon { rotate: 180deg; }
+  select:not([multiple]):open { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+  ::picker(select) {
+    min-width: anchor-size(width); max-height: min(320px, 50vh); overflow-y: auto; margin-block: 6px; padding: 4px;
+    scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); box-shadow: var(--shadow-lg);
+    transform-origin: top center; opacity: 0; translate: 0 -6px; scale: 0.98;
+    transition: opacity 140ms var(--ease-in), translate 140ms var(--ease-in), scale 140ms var(--ease-in),
+      overlay 140ms allow-discrete, display 140ms allow-discrete;
+  }
+  ::picker(select):popover-open {
+    opacity: 1; translate: 0 0; scale: 1;
+    transition: opacity 180ms var(--ease-out), translate 240ms var(--ease-out), scale 240ms var(--ease-out),
+      overlay 240ms allow-discrete, display 240ms allow-discrete;
+  }
+  @starting-style { ::picker(select):popover-open { opacity: 0; translate: 0 -6px; scale: 0.98; } }
+
+  select option {
+    display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 6px 10px; border-radius: 6px;
+    color: var(--text); cursor: pointer; transition: background-color 120ms var(--ease), color 120ms var(--ease);
+  }
+  select option:hover, select option:focus-visible { background: var(--accent-soft); color: var(--accent); outline: none; }
+  select option:checked { font-weight: 500; }
+  /* The chosen option carries the logo itself: the green tile with the yellow tick. */
+  select option::checkmark {
+    content: ""; order: 1; flex: none; width: 16px; height: 16px; margin-inline-start: auto;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='1' y='1' width='22' height='22' rx='6' fill='%232e9264'/%3E%3Cpath d='m6.5 12.5 3.5 3.5 7.5-8' fill='none' stroke='%23f2cd31' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 16px no-repeat;
+    animation: tick-in 220ms var(--ease-out);
+  }
+  @keyframes tick-in { from { opacity: 0; scale: 0.6; } }
+  select option[value=""] { color: var(--text-3); }
+  select option[value=""]:hover, select option[value=""]:focus-visible { color: var(--accent); }
+
+  @media (prefers-reduced-motion: reduce) {
+    ::picker(select), ::picker(select):popover-open { translate: none; scale: none; }
+    @starting-style { ::picker(select):popover-open { translate: none; scale: none; } }
+    select:not([multiple])::picker-icon { transition: none; }
+  }
+}
