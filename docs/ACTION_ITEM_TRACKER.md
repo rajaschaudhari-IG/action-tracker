@@ -86,7 +86,7 @@ The Action Item Tracker collects action items from each department's meeting, or
 | **Board** | Kanban columns by status. Drag a card to change its status (Edit users are asked for a note). |
 | **By DRI** | One card per person listing their open items; switch between DRI and Central team DRI |
 | **Reminders** | The daily message for each DRI, with Email, WhatsApp, Copy and Send now buttons |
-| **Bulk upload** | Upload a file or pasted rows (Admin plus, Admin, Edit plus) |
+| **Bulk upload** | Upload a file or pasted rows (Admin plus, Admin) |
 | **Fields & setup** | Departments, statuses, fields and the email schedule (Admin plus) |
 | **Users & roles** | Add users, set roles and departments, reset passwords (Admin plus) |
 
@@ -126,23 +126,24 @@ Every item falls into exactly one bucket, worked out in IST:
 
 All permissions are **enforced on the server**. The UI only hides controls a user can't use.
 
-| Capability | Admin plus | Admin | Edit plus | Edit | View |
-|---|:-:|:-:|:-:|:-:|:-:|
-| See tasks | All depts | All depts | Assigned depts | Assigned (or all) | Assigned (or all) |
-| Add / edit / delete tasks | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
-| Bulk upload | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
-| Bulk status / move / delete | ✅ | ✅ | ✅ own depts | ❌ | ❌ |
-| Update status + note | ✅ (any status) | ✅ (any status) | ✅ (any status) | ✅ any except back to the first ("not picked") status | ❌ |
-| Reminders tab, add DRI contacts | ✅ | ✅ | ✅ (reminders for own depts; can fill in a missing email or phone) | ❌ | ❌ |
-| Change a saved contact email or phone, remove a contact | ✅ | ✅ | ❌ | ❌ | ❌ |
-| "Email all now" / "Send now" | ✅ | ✅ | ❌ | ❌ | ❌ |
-| **Fields & setup** (fields, departments, statuses, email schedule) | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **Users & roles** (create, assign, reset, deactivate) | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Delete all done items / delete everything | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Capability | Admin plus | Admin | Edit | View |
+|---|:-:|:-:|:-:|:-:|
+| See tasks | All depts | All depts | Assigned depts (or All) | Assigned depts (or All) |
+| Add / edit / delete tasks | ✅ | ✅ | ❌ | ❌ |
+| Edit the Notes field | ✅ | ✅ | ✅ | ❌ |
+| Bulk upload | ✅ | ✅ | ❌ | ❌ |
+| Bulk status / move / delete | ✅ | ✅ | ❌ | ❌ |
+| Update status + status note | ✅ (any status) | ✅ (any status) | ✅ any except back to the first ("not picked") status | ❌ |
+| Reminders tab, email-only people | ✅ (under Users & roles) | ✅ (on the Reminders tab) | ❌ | ❌ |
+| Change a saved contact email or phone, remove a contact | ✅ | ✅ | ❌ | ❌ |
+| "Email all now" / "Send now" | ✅ | ✅ | ❌ | ❌ |
+| **Fields & setup** (fields, departments, statuses, email schedule) | ✅ | ❌ | ❌ | ❌ |
+| **Users & roles** (create, assign, reset, deactivate) | ✅ | ❌ | ❌ | ❌ |
+| Delete all done items / delete everything | ✅ | ❌ | ❌ | ❌ |
 
 **Rules**
-- **Edit plus** must have at least one department.
-- **Edit** and **View** with no departments picked can see all departments.
+- **Edit** and **View** see the departments picked for them. The **All** chip (or no department picked) gives every department.
+- The Edit plus role was removed; existing Edit plus users became Edit with the same departments.
 - An **Edit** user must write a note when marking a task Finished (the done status). The note is optional for other statuses.
 - There must always be **at least one active Admin plus**. The server blocks demoting or deactivating the last one.
 - Role and department changes apply on the user's **next request**, because the server reloads the user on every call. Deactivating a user or resetting their password logs them out immediately. Changing your own password logs out your other devices.
@@ -267,7 +268,7 @@ All tables are created automatically on startup with `CREATE TABLE IF NOT EXISTS
 | email | TEXT UNIQUE | stored lowercase |
 | name | TEXT | also used to match the user to DRI names for reminder emails |
 | password_hash | TEXT | bcrypt, cost 12 |
-| role | TEXT | `admin_plus` · `admin` · `edit_plus` · `edit` · `view` |
+| role | TEXT | `admin_plus` · `admin` · `edit` · `view` (old `edit_plus` rows are turned into `edit` at start-up) |
 | departments | TEXT[] | empty for admins |
 | active | BOOLEAN | deactivated users can't log in |
 | must_change_password | BOOLEAN | true for new users and after a reset |
@@ -403,7 +404,7 @@ Base path: `/api`. Every request and response is JSON.
 **Every non-GET request needs** the header `X-Requested-With: fetch` (CSRF protection).
 Authentication uses a bearer token: `POST /auth/login` returns `{user, token}` and the browser sends `Authorization: Bearer <token>` on every call. Only the token's SHA-256 is stored (in the `session` table). Tokens last 30 days and slide forward with use.
 
-"Managers" below means Admin plus, Admin and Edit plus.
+"Managers" below means Admin plus and Admin.
 
 ### Auth
 | Method | Path | Who | Body | Returns |
@@ -419,10 +420,11 @@ Users who must change their password can only call `/auth/me`, `/auth/password` 
 | Method | Path | Who | Body / notes |
 |---|---|---|---|
 | GET | `/data` | any | `{user, config, items (scoped to the user's departments), people (managers only, else []), userNames (active users), mailEnabled, today, lastReminderRun (managers only)}` |
-| POST | `/items` | Admin plus, Admin, Edit plus (own depts) | `{dept, v, note?}` → `{item}`. Required fields are checked, Assigned by is set to the caller, and an empty ETA becomes today + `defaultEtaDays` |
+| POST | `/items` | Admin plus, Admin | `{dept, v, note?}` → `{item}`. Required fields are checked, Assigned by is set to the caller, and an empty ETA becomes today + `defaultEtaDays` |
 | PUT | `/items/:id` | same | `{dept, v, note?}` → `{item}`; Assigned by never changes; a status change adds a note entry |
 | PATCH | `/items/:id/status` | anyone allowed to update status | `{status, note?}` → `{item}`. View users get 403. Edit users cannot move an item back to the first status (400) and need a note for the done status (Finished) |
-| DELETE | `/items/:id` | Admin plus, Admin, Edit plus (own depts) | – |
+| PATCH | `/items/:id/notes` | Admin plus, Admin, Edit (own depts) | `{text}` → `{item}`. Changes only the Notes field; View users get 403 |
+| DELETE | `/items/:id` | Admin plus, Admin | – |
 | POST | `/items/bulk` | same | `{items: [{dept, v, note?}], notify?}` (≤ 3000) → `{inserted, duplicates, rejected: [{row, error}]}`. Only Topic is required. Empty Assigned by becomes the uploader. Without `notify: true` the items get no "new task" email |
 | POST | `/items/bulk-delete` | same | `{ids}` (≤ 5000) → `{deleted}`; only deletes items the user may edit |
 | POST | `/items/bulk-update` | same | `{ids, status}` or `{ids, dept}` → `{updated}` |
@@ -799,7 +801,7 @@ Every push and pull request runs the **Checks** workflow (`ci.yml`): npm install
 
 ### How it was tested
 - End-to-end in a real browser (Playwright + Chrome) against Postgres 16: login, forced password change, bulk upload, user creation, and each role's view.
-- Direct API checks of permissions: an Edit user deleting a task gets 403, changing config gets 403, and moving an item back to the first status gets 400; an Edit plus user creating a task outside their department gets 403; a View user changing status gets 403; a request without the CSRF header gets 403.
+- Direct API checks of permissions: an Edit user deleting a task gets 403, changing config gets 403, and moving an item back to the first status gets 400; a View user changing status gets 403; a request without the CSRF header gets 403.
 - Daily job: emails delivered to a local SMTP server; a second run the same day was skipped.
 - Live email path (9 Dec 2026): the hourly job queued 2 task emails, the Apps Script sent them from the sending account ("Sent 2 email(s)") and labelled both threads; the same run read 3 tagged replies over IMAP.
 
@@ -851,8 +853,8 @@ Every push and pull request runs the **Checks** workflow (`ci.yml`): npm install
 | New items emailed nobody after a bulk upload | Expected: uploads skip the "new task" email unless "Email each DRI" was ticked |
 | GitHub workflow returns 401 | `CRON_GITHUB_REPO` on Render doesn't match the repo, or a `CRON_SECRET` set in GitHub doesn't match Render's |
 | GitHub workflow stopped running | Repo is public and had no commits for 60 days; re-enable the workflow from the Actions tab or push a commit |
-| Upload: "rows outside your departments" | Edit plus users can only upload to their own departments; fix the Department column or pick a fallback |
-| User sees no tasks | Check their departments in Users & roles (Edit plus with none sees nothing) |
+| Upload: "rows outside your departments" | Fix the Department column or pick a fallback department |
+| User sees no tasks | Check their departments in Users & roles (Edit and View with All, or none picked, see everything) |
 | "Too many login attempts" | Wait 15 minutes |
 
 ---

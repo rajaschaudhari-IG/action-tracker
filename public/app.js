@@ -74,6 +74,7 @@
     setup: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
     users: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>',
     up: '<path d="m18 15-6-6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
     plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
     copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
@@ -390,6 +391,7 @@
     item: saveItemForm,
     status: saveStatusForm,
     adduser: saveNewUser,
+    notes: saveNotesForm,
     contact: saveContactForm
   };
 
@@ -1173,6 +1175,24 @@
       '<textarea name="note" rows="3" data-on-input="wc"></textarea></label>';
   }
 
+  // Edit users change the Notes field from the item view, without the full editor.
+  function openNotes(id) {
+    var it = itemById(id), f = fieldOf('f_notes');
+    if (!it || !f) return;
+    openModal('<form data-form="notes" data-id="' + esc(it.id) + '"><h2>' + esc(f.label) + '</h2><p class="muted small">' + esc(it.v.topic) + '</p>' +
+      '<label class="f"><span>' + esc(f.label) + '</span><textarea name="text" rows="6" maxlength="5000">' + esc(it.v.f_notes || '') + '</textarea></label>' +
+      '<div class="err"></div><div class="foot"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>');
+    var ta = $('#modal-root textarea[name="text"]');
+    if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  }
+  function saveNotesForm(form) {
+    if (form.busy) return;
+    form.busy = true;
+    api('PATCH', '/items/' + encodeURIComponent(form.getAttribute('data-id')) + '/notes', { text: form.text.value })
+      .then(function () { closeModal(); toast('Notes saved'); return refresh(); })
+      .catch(function (e) { form.busy = false; $('.err', form).textContent = e.message; });
+  }
+
   function openItem(id) {
     var it = itemById(id);
     if (!it) return;
@@ -1182,7 +1202,8 @@
       '<table>' + shownFields().map(function (f) {
         return '<tr><th>' + esc(f.label) + '</th><td>' + esc(fmtVal(f, it.v[f.key])) + '</td></tr>';
       }).join('') + '</table>' + history(it) +
-      '<div class="foot">' + (C.canUpdateStatusAtAll(S.user) ? '<button class="btn primary" data-act="status" data-id="' + it.id + '">Update status</button>' : '') +
+      '<div class="foot">' + (C.canEditNotes(S.user, it.dept) && fieldOf('f_notes') ? '<button class="btn" data-act="editnotes" data-id="' + it.id + '">' + icon('edit') + 'Edit notes</button>' : '') +
+      (C.canUpdateStatusAtAll(S.user) ? '<button class="btn primary" data-act="status" data-id="' + it.id + '">Update status</button>' : '') +
       '<button class="btn" data-act="close">Close</button></div>');
   }
 
@@ -1340,7 +1361,7 @@
         (canSend ? '<button class="btn sm" data-act="sendone" data-name="' + esc(r.name) + '">' + icon('send') + 'Send now</button>' : '') + '</div></div>';
     }).join('') + '</div>' : '<div class="card empty">No DRI has open items that need a reminder.</div>';
 
-    // Admin plus manages these under Users & roles; Edit plus, who can't open that page, keeps them here.
+    // Admin plus manages these under Users & roles; Admin, who can't open that page, keeps them here.
     html += C.canManageUsers(S.user)
       ? '<div class="head sub"><h2>Who gets the emails</h2></div><div class="card row"><span class="muted">' + S.people.filter(function (p) { return p.email; }).length +
         ' email-only people, plus every login user. Add or change them under Users & roles.</span><span class="sp"></span>' +
@@ -1966,13 +1987,15 @@
     api('GET', '/users').then(function (r) { S.users = r.users; if (S.view === 'users') render(); }).catch(fail);
   }
   function deptChips(selected, attrs) {
-    return S.cfg.departments.map(function (d) {
+    // "All" is on when no department is picked: that user sees every department.
+    return '<button type="button" class="chip' + (selected.length ? '' : ' on') + '" ' + attrs + ' data-dept="*">All</button>' +
+      S.cfg.departments.map(function (d) {
       return '<button type="button" class="chip' + (selected.indexOf(d) !== -1 ? ' on' : '') + '" ' + attrs + ' data-dept="' + esc(d) + '">' + esc(d) + '</button>';
     }).join('');
   }
   function viewUsers() {
     var html = '<div class="head"><h1>Users & roles</h1><span class="sp"></span><button class="btn primary" data-act="adduser">' + icon('plus') + 'Add login user</button></div>' +
-      '<p class="muted small">Logins are only for people who use the tracker. Anyone who just needs the emails goes under Email-only people below. Admin plus and Admin see every department. Edit plus needs at least one department. Edit and View with no department picked see all departments.</p>';
+      '<p class="muted small">Logins are only for people who use the tracker. Anyone who just needs the emails goes under Email-only people below. <b>Admin plus</b> does everything and manages users. <b>Admin</b> adds, edits and deletes action items in every department. <b>Edit</b> sees their departments and can change status, add status notes and edit Notes. <b>View</b> only sees their departments. Pick <b>All</b> to give Edit or View every department.</p>';
     if (!S.users) return html + '<div class="card empty">Loading…</div>';
     return html + '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Departments</th><th>Last login</th><th></th></tr></thead><tbody>' +
       S.users.map(function (u) {
@@ -2023,7 +2046,7 @@
       '<div class="err"></div><div class="foot"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Create user</button></div></form>');
   }
   function saveNewUser(form) {
-    var depts = $$('.chip.on', form).map(function (c) { return c.getAttribute('data-dept'); });
+    var depts = $$('.chip.on', form).map(function (c) { return c.getAttribute('data-dept'); }).filter(function (d) { return d !== '*'; });
     var body = { name: form.name.value, email: form.email.value, role: form.role.value, departments: depts };
     api('POST', '/users', body).then(function (r) {
       showLogin(body.email.trim().toLowerCase(), r.tempPassword, 'User created');
@@ -2188,10 +2211,15 @@
       days.sort(); render();
     },
     adduser: openAddUser,
-    chip: function (el) { el.classList.toggle('on'); },
+    editnotes: function (el) { openNotes(el.getAttribute('data-id')); },
+    chip: function (el) {
+      var box = el.parentNode, all = $('[data-dept="*"]', box);
+      if (el === all) $$('.chip', box).forEach(function (c) { c.classList.toggle('on', c === all); });
+      else { el.classList.toggle('on'); all.classList.toggle('on', !$('.chip.on:not([data-dept="*"])', box)); }
+    },
     udept: function (el) {
       var u = userById(el.getAttribute('data-id')), d = el.getAttribute('data-dept');
-      var depts = u.departments.indexOf(d) !== -1 ? u.departments.filter(function (x) { return x !== d; }) : u.departments.concat([d]);
+      var depts = d === '*' ? [] : u.departments.indexOf(d) !== -1 ? u.departments.filter(function (x) { return x !== d; }) : u.departments.concat([d]);
       updateUser(u.id, { departments: depts });
     },
     ureset: function (el) {
@@ -2267,10 +2295,6 @@
     urole: function (el) {
       var u = userById(el.getAttribute('data-id')), role = el.value;
       var patch = { role: role };
-      if (role === 'edit_plus' && !u.departments.length) {
-        patch.departments = S.cfg.departments.slice(0, 1);
-        toast('Edit plus needs a department: added ' + patch.departments[0] + '. Adjust the chips as needed.');
-      }
       updateUser(u.id, patch);
     }
   };

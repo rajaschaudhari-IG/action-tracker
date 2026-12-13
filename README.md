@@ -53,7 +53,7 @@ Everything runs on free plans: GitHub Pages, Render, Neon, GitHub Actions, and G
 - Sent from the Google Workspace account in `SMTP_USER` (currently rajas.chaudhari@impactguru.com). In that Gmail, tracker emails and replies get the label **Action tracker**; nothing is ever deleted.
 
 **Admin**
-- Five roles: Admin plus, Admin, Edit plus, Edit and View, each scoped to departments. Permissions are enforced on the server.
+- Four roles: Admin plus (everything, plus users and setup), Admin (adds, edits and deletes items everywhere), Edit (their departments: status, status notes and the Notes field) and View (their departments, read only). Edit and View can be given All departments. Permissions are enforced on the server.
 - Custom fields, departments, statuses and the email schedule, editable in **Fields & setup**.
 - Bulk upload from Excel or CSV, with column mapping and smart matching of dates, departments, cities and statuses.
 

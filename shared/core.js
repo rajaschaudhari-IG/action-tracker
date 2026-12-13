@@ -7,11 +7,13 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  var ROLES = ['admin_plus', 'admin', 'edit_plus', 'edit', 'view'];
+  // Admin plus: everything, including users and setup. Admin: every item in every department.
+  // Edit: their departments; can change status, add status notes and edit the Notes field.
+  // View: their departments, read only. Edit and View with no department picked see all.
+  var ROLES = ['admin_plus', 'admin', 'edit', 'view'];
   var ROLE_LABELS = {
     admin_plus: 'Admin plus',
     admin: 'Admin',
-    edit_plus: 'Edit plus',
     edit: 'Edit',
     view: 'View'
   };
@@ -68,19 +70,17 @@
     if (!u) return [];
     if (isAdmin(u)) return null;
     var d = userDepts(u);
-    if (u.role === 'edit_plus') return d;
     return d.length ? d : null;
   }
   function canSeeDept(u, dept) {
     var v = visibleDepts(u);
     return v === null || v.indexOf(dept) !== -1;
   }
-  function canEditDept(u, dept) {
-    if (!u) return false;
-    if (isAdmin(u)) return true;
-    return u.role === 'edit_plus' && userDepts(u).indexOf(dept) !== -1;
-  }
-  function canEditAny(u) { return !!u && (isAdmin(u) || u.role === 'edit_plus'); }
+  // Adding, editing and deleting items: Admins only (every department).
+  function canEditDept(u, dept) { return isAdmin(u); }
+  function canEditAny(u) { return isAdmin(u); }
+  // The Notes field: Admins, and Edit users on items they can see.
+  function canEditNotes(u, dept) { return !!u && canSeeDept(u, dept) && (isAdmin(u) || u.role === 'edit'); }
   function statusOptions(cfg) {
     var f = (cfg.fields || []).filter(function (x) { return x.key === 'status'; })[0];
     return f ? f.options : [];
@@ -275,7 +275,7 @@
     DEFAULT_CONFIG: DEFAULT_CONFIG, CITIES: CITIES, STATUSES: STATUSES, MAIL_TYPES: MAIL_TYPES, MAIL_TYPE_LABELS: MAIL_TYPE_LABELS,
     isQuiet: isQuiet, isNotPicked: isNotPicked, mailRuleText: mailRuleText, statusOptions: statusOptions, matchPerson: matchPerson, openCount: openCount, BUCKETS: BUCKETS, BUCKET_LABELS: BUCKET_LABELS,
     clone: clone, isAdmin: isAdmin, isAdminPlus: isAdminPlus, visibleDepts: visibleDepts,
-    canSeeDept: canSeeDept, canEditDept: canEditDept, canEditAny: canEditAny, canSetStatus: canSetStatus,
+    canSeeDept: canSeeDept, canEditDept: canEditDept, canEditAny: canEditAny, canEditNotes: canEditNotes, canSetStatus: canSetStatus,
     canUpdateStatusAtAll: canUpdateStatusAtAll, canManageReminders: canManageReminders,
     canSendReminders: canSendReminders, canConfigure: canConfigure, canManageUsers: canManageUsers,
     todayISO: todayISO, isISODate: isISODate, diffDays: diffDays, addDays: addDays,

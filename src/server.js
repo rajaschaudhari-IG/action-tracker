@@ -445,6 +445,24 @@ api.patch('/items/:id/status', auth, a(async (req, res) => {
   res.json({ item: rowToItem(r.rows[0]) });
 }));
 
+// The Notes field alone: Edit users may change it on items in their departments; Admins anywhere.
+api.patch('/items/:id/notes', auth, a(async (req, res) => {
+  const cfg = await db.getConfig();
+  const old = await loadItem(req.params.id);
+  if (!Core.canSeeDept(req.user, old.dept)) throw new HttpError(404, 'Item not found');
+  if (!Core.canEditNotes(req.user, old.dept)) throw deny('Only Edit and Admin users can change notes');
+  const field = cfg.fields.find((f) => f.key === 'f_notes');
+  if (!field) throw new HttpError(400, 'There is no Notes field');
+  const text = V.str(req.body.text, 5000);
+  const v = Object.assign({}, old.v);
+  if (text) v.f_notes = text; else delete v.f_notes;
+  const r = await db.pool.query(
+    'UPDATE items SET v = $2, updated_at = now(), updated_by = $3 WHERE id = $1 RETURNING *',
+    [old.id, v, req.user.id]
+  );
+  res.json({ item: rowToItem(r.rows[0]) });
+}));
+
 api.delete('/items/:id', auth, a(async (req, res) => {
   const old = await loadItem(req.params.id);
   if (!Core.canEditDept(req.user, old.dept)) throw deny();
@@ -676,7 +694,6 @@ async function cleanRoleDepts(role, departments) {
   if (role === 'admin_plus' || role === 'admin') depts = [];
   // Unknown departments must not shrink to "none", which means every department.
   else if (asked.length && !depts.length) throw new HttpError(400, 'Pick departments from the list');
-  if (role === 'edit_plus' && !depts.length) throw new HttpError(400, 'Edit plus needs at least one department');
   return depts;
 }
 

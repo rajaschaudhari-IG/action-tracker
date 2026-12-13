@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS mail_outbox (
 );
 -- The HTML version of the email (older rows have text only).
 ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS html TEXT;
+-- The Edit plus role was removed: its users become Edit, keeping their departments.
+UPDATE users SET role = 'edit' WHERE role = 'edit_plus';
 CREATE TABLE IF NOT EXISTS session (
   sid VARCHAR NOT NULL PRIMARY KEY,
   sess JSON NOT NULL,
