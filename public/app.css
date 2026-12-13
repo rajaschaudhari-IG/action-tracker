@@ -829,3 +829,9 @@ input[type=file]::file-selector-button {
 input[type=file]:active::file-selector-button { transform: scale(0.97); transition-duration: 60ms; }
 input[type=file]:focus-visible { outline: none; }
 input[type=file]:focus-visible::file-selector-button { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.xl thead th .xl-fmt { display: block; margin-top: 1px; color: var(--text-3); font-size: 11px; font-weight: 400; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+.xl td.bad { background: color-mix(in srgb, var(--late) 12%, transparent); }
+.xl td.bad input[type=text] { color: var(--late); }
+
+/* Board card: the business type as a small tag next to the department. */
+.kcard .meta .kbiz { padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 500; }

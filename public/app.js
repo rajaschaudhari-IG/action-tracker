@@ -1073,7 +1073,8 @@
         col.map(function (it) {
           var drag = C.canEditDept(S.user, it.dept) || S.user.role === 'edit';
           return '<div class="kcard" data-act="open" data-id="' + it.id + '"' + (drag ? ' draggable="true"' : '') + '>' + esc(it.v.topic) +
-            '<div class="meta"><span>' + esc(it.dept) + '</span><span>' + esc(it.v.dri || 'No DRI') + '</span>' +
+            '<div class="meta"><span>' + esc(it.dept) + '</span>' + (it.v.f_business ? '<span class="kbiz">' + esc(it.v.f_business) + '</span>' : '') +
+            '<span>' + esc(it.v.dri || 'No DRI') + '</span>' +
             (it.v.due ? dueTag(it) + '<span>' + esc(C.fmtShort(it.v.due)) + '</span>' : '') + '</div></div>';
         }).join('') + '</div>';
     });
@@ -1640,6 +1641,11 @@
   var GRID_COLS = TEMPLATE.split('\n')[0].split('\t');
   var GRID_WIDE = { 'Topic': 1, 'Notes': 1, 'Status Comments (DRI)': 1 };
   var GRID_MIN = 100;
+  var GRID_DATE = { 'Review date': 1, 'ETA (Closure date)': 1 };
+  // Dates in the grid are written DD-MM-YYYY, whatever form they were pasted in.
+  function ddmmyyyy(iso) { return iso.slice(8, 10) + '-' + iso.slice(5, 7) + '-' + iso.slice(0, 4); }
+  function gridVal(c, v) { v = String(v == null ? '' : v).trim(); if (!GRID_DATE[GRID_COLS[c]] || !v) return v; var d = parseDate(v); return d ? ddmmyyyy(d) : v; }
+  function badDate(c, v) { return !!GRID_DATE[GRID_COLS[c]] && !!String(v || '').trim() && !parseDate(String(v).trim()); }
   function gridRows() { if (!S.grid) S.grid = []; return S.grid; }
   function rowFilled(r) { return !!r && r.some(function (v) { return String(v || '').trim(); }); }
   function gridFilled() { return gridRows().filter(rowFilled); }
@@ -1665,10 +1671,11 @@
     return rows;
   }
   function gridCell(r, c, v) {
-    var cls = GRID_WIDE[GRID_COLS[c]] ? ' class="wide"' : '';
+    var bad = badDate(c, v), cls = (GRID_WIDE[GRID_COLS[c]] ? 'wide' : '') + (bad ? ' bad' : '');
+    cls = cls.trim() ? ' class="' + cls.trim() + '"' : '';
     var shown = String(v == null ? '' : v);
     return '<td' + cls + '><input type="text" data-r="' + r + '" data-c="' + c + '" value="' + esc(shown.replace(/\n/g, ' ')) + '"' +
-      (shown.indexOf('\n') !== -1 || shown.length > 40 ? ' title="' + esc(shown) + '"' : '') + ' aria-label="Row ' + (r + 1) + ', ' + esc(GRID_COLS[c]) + '"></td>';
+      (bad ? ' title="Not a date. Use DD-MM-YYYY, e.g. 05-12-2026" aria-invalid="true"' : shown.indexOf('\n') !== -1 || shown.length > 40 ? ' title="' + esc(shown) + '"' : '') + ' aria-label="Row ' + (r + 1) + ', ' + esc(GRID_COLS[c]) + '"></td>';
   }
   function gridBody() {
     var g = gridRows(), last = -1;
@@ -1688,9 +1695,9 @@
   }
   function gridHtml() {
     return '<div class="card"><div class="xl-head"><div><h3>Or paste rows</h3><p class="muted">Copy rows from Excel or Google Sheets, click a cell and paste. ' +
-      'Columns are fixed; if you copy the header row too, columns are matched by name. You can also type or fix cells here.</p></div></div>' +
+      'Columns are fixed; if you copy the header row too, columns are matched by name. Write dates as DD-MM-YYYY (e.g. 05-12-2026). You can also type or fix cells here.</p></div></div>' +
       '<div class="xl-wrap"><table class="xl"><thead><tr><th class="xl-n" scope="col"></th>' +
-      GRID_COLS.map(function (h, i) { return '<th scope="col"' + (GRID_WIDE[h] ? ' class="wide"' : '') + '>' + esc(h) + '</th>'; }).join('') +
+      GRID_COLS.map(function (h) { return '<th scope="col"' + (GRID_WIDE[h] ? ' class="wide"' : '') + '>' + esc(h) + (GRID_DATE[h] ? '<span class="xl-fmt">DD-MM-YYYY</span>' : '') + '</th>'; }).join('') +
       '</tr></thead><tbody id="xl-body">' + gridBody() + '</tbody></table></div>' +
       '<div class="row xl-foot"><button class="btn primary" data-act="readpaste">' + icon('upload') + 'Read rows</button>' +
       '<button class="btn" data-act="gridclear">Clear</button><span class="sp"></span><span class="muted" id="xl-count">' + gridCount() + '</span></div></div>';
@@ -1723,7 +1730,7 @@
       row.forEach(function (v, j) {
         var c = cols ? cols[j] : c0 + j;
         if (c == null || c < 0 || c >= GRID_COLS.length) return;
-        gridSet(r0 + i, c, String(v).trim());
+        gridSet(r0 + i, c, gridVal(c, v));
       });
     });
     var over = !cols && rows.some(function (row) { return c0 + row.length > GRID_COLS.length && row.slice(GRID_COLS.length - c0).some(function (v) { return String(v).trim(); }); });
@@ -1742,7 +1749,7 @@
   function viewUpload() {
     var html = '<div class="head"><h1>Bulk upload</h1><span class="sp"></span><button class="btn" data-act="template">Copy template</button></div>';
     if (!S.up) {
-      return html + '<div class="card"><h3>Upload a file</h3><p class="muted">.xlsx, .xls, .csv or .tsv. To move the Action Items sheet over, download it from Google Sheets as .xlsx: each tab becomes a department, a tab with Name and Email columns fills DRI contacts, and summary tabs are skipped.</p>' +
+      return html + '<div class="card"><h3>Upload a file</h3><p class="muted">.xlsx, .xls, .csv or .tsv. To move the Action Items sheet over, download it from Google Sheets as .xlsx: each tab becomes a department, a tab with Name and Email columns fills DRI contacts, and summary tabs are skipped. Write Review date and ETA as DD-MM-YYYY (e.g. 05-12-2026).</p>' +
         '<input type="file" accept=".xlsx,.xls,.csv,.tsv" data-on-change="file"></div>' +
         gridHtml();
     }
@@ -1781,7 +1788,7 @@
       var fs = shownFields();
       html += '<h3>Preview (first 20)</h3><div class="tablewrap"><table><thead><tr><th>Department</th>' + fs.map(function (f) { return '<th>' + esc(f.label) + '</th>'; }).join('') +
         '</tr></thead><tbody>' + b.items.slice(0, 20).map(function (it) {
-          return '<tr><td>' + esc(it.dept) + '</td>' + fs.map(function (f) { return '<td>' + esc(fmtVal(f, it.v[f.key])) + '</td>'; }).join('') + '</tr>';
+          return '<tr><td>' + esc(it.dept) + '</td>' + fs.map(function (f) { var x = it.v[f.key]; return '<td>' + esc(f.type === 'date' && x ? ddmmyyyy(x) : fmtVal(f, x)) + '</td>'; }).join('') + '</tr>';
         }).join('') + '</tbody></table></div>';
     }
     if (up.result) html += '<div class="card section"><h3>Last upload</h3><pre class="msg">' + esc(up.result) + '</pre></div>';
@@ -2299,6 +2306,18 @@
     var tr = t.closest('tr'), cnt = $('#xl-count');
     if (tr) tr.classList.toggle('filled', rowFilled(gridRows()[+t.getAttribute('data-r')]));
     if (cnt) cnt.textContent = gridCount();
+  });
+  // Leaving a date cell writes the date as DD-MM-YYYY, or marks it red if it can't be read.
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches('.xl input')) return;
+    var r = +t.getAttribute('data-r'), c = +t.getAttribute('data-c');
+    if (!GRID_DATE[GRID_COLS[c]]) return;
+    var v = gridVal(c, t.value), bad = badDate(c, v);
+    t.value = v; gridSet(r, c, v);
+    t.parentNode.classList.toggle('bad', bad);
+    if (bad) { t.title = 'Not a date. Use DD-MM-YYYY, e.g. 05-12-2026'; t.setAttribute('aria-invalid', 'true'); }
+    else { t.removeAttribute('title'); t.removeAttribute('aria-invalid'); }
   });
   document.addEventListener('keydown', function (e) {
     var t = e.target;
