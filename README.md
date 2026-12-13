@@ -47,8 +47,8 @@ Everything runs on free plans: GitHub Pages, Render, Neon, GitHub Actions, and G
 
 **Email**
 - Per-task emails to the DRI on rules you set: *N hours after it is added*, *N days before the ETA*, *N days after the ETA*.
-- **One email per review:** a DRI gets a single email listing all their tasks from the same review date.
-- A daily digest per DRI on the days and at the hour you choose (IST).
+- **One email per action item, Not picked only:** every automatic email is about one task, and only tasks still *Not picked* get one. Picked, Blocked, Deprioritised and Finished tasks get none.
+- A daily reminder on the days and at the hour you choose (IST): one email per Not picked task to its DRI, and to the Central team DRI when it is overdue or due today. At most 140 a day.
 - Replies to task emails become status notes. A first line like `Status: Picked` also changes the status.
 - Sent from the Google Workspace account in `SMTP_USER` (currently rajas.chaudhari@impactguru.com). In that Gmail, tracker emails and replies get the label **Action tracker**; nothing is ever deleted.
 
@@ -108,7 +108,7 @@ Everything runs on free plans: GitHub Pages, Render, Neon, GitHub Actions, and G
 1. Every hour at :05, GitHub Actions (`task-emails.yml`) calls `POST /api/cron/hourly`.
 2. The API reads unread replies in the `SMTP_USER` inbox over IMAP (port 993, not blocked) and adds them to tasks.
 3. It works out which task emails are due from the rules in **Fields & setup → Reminders**, groups them per DRI and review date, and puts them in `mail_outbox`. It records each one in `item_mails`, so nothing is sent twice.
-4. On digest days, once the chosen hour has passed, it queues one digest per DRI and records the day in `reminder_runs`.
+4. On digest days, once the chosen hour has passed, it queues one email per Not picked task (at most 140) and records the day in `reminder_runs`.
 5. About once an hour, the Apps Script's time trigger runs `relay()`. It calls `POST /api/relay/claim` with `MAIL_RELAY_SECRET` and gets up to 40 emails. It sends each with `GmailApp.sendEmail` (sender name, Reply-To and the HTML version included) and reports which were sent or failed with `POST /api/relay/done`. It repeats until the queue is empty or 4 minutes have passed.
 6. The script then adds the Gmail label **Action tracker** to the tracker's threads (sent emails and replies). It only adds a label; nothing is moved, archived or deleted.
 
@@ -125,21 +125,20 @@ So an email goes out within about an hour of when it is due (up to two in the wo
 - Finished and on-hold items get no ETA emails.
 - "After N hours" emails can go at any hour; one missed by more than 45 hours is dropped.
 
-**One email per review**
-- A DRI gets one email listing all their tasks from the same review date (and the same reminder, e.g. *due tomorrow*).
-- The "new task" email waits until N hours after the last task of that review was added, so a whole meeting goes out together.
-- A single task still gets its own email, tagged `[#1a2b3c4d]` in the subject. A collated email is tagged `[#review]` in the subject, and each task inside it carries its own tag.
+**One email per task**
+- Each email is about one task and carries its tag, e.g. `[#1a2b3c4d]`, in the subject.
+- Only tasks whose status is still *Not picked* (or blank) get emails. Once someone picks it up, blocks, deprioritises or finishes it, the emails stop.
 
 **Replies**
 - Reply to a single-task email with the update. A first line like `Status: Picked` also changes the status.
-- Reply to a collated email with one line per task, starting with its tag, e.g. `#1a2b3c4d Picked - started on this`. Lines without a tag join the task above.
+- Replies to older collated emails (tagged `[#review]`) still work: one line per task, starting with its tag, e.g. `#1a2b3c4d Picked - started on this`.
 - A reply counts only if all of these hold:
   - Gmail verified the sender (DMARC or DKIM in `Authentication-Results`).
   - The sender is the task's DRI, Central team DRI or whoever added it.
   - It is unread and less than 14 days old.
 - A status change follows the same role rules as the app, and can't go back to *Not picked*.
 - Auto-replies and messages over 1 MB are skipped. Each handled reply is marked read. At most 40 replies are read per run.
-- Replies to the daily digest are not captured.
+- Replies to the daily reminders work the same way, since each one is about a single task.
 
 **Limits:** at most 150 task emails per run and 350 in any 24 hours, so the digest still fits under Gmail's daily sending limit.
 

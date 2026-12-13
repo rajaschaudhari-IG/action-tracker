@@ -127,10 +127,13 @@ async function loadContext() {
 }
 
 /**
- * Builds and sends today's reminders.
+ * Builds and sends today's reminders: one email per Not picked action item, to each of its DRIs
+ * (and to the Central team DRI when it is overdue or due today). Items someone has picked up,
+ * blocked, deprioritised or finished get no email.
  * names: optional list of DRI names to limit to.
- * Returns {sent, skipped, detail: [{name, email, status, error?}]}
+ * Returns {sent, skipped, detail: [{name, email, items, status, error?}]}; sent counts emails.
  */
+const DIGEST_CAP = 140; // daily reminder emails, so they and the task emails stay under Gmail's 500 a day
 async function sendReminders({ names } = {}) {
   const t = getTransporter();
   if (!t) {
@@ -140,7 +143,8 @@ async function sendReminders({ names } = {}) {
   }
   const today = Core.todayISO(TZ);
   const { cfg, items, emails } = await loadContext();
-  let list = Core.buildReminders(items, cfg, today).filter((r) => Core.reminderHasContent(r, cfg));
+  const fresh = (it) => Core.isNotPicked(it.v.status, cfg);
+  let list = Core.buildReminders(items.filter(fresh), cfg, today).filter((r) => Core.reminderHasContent(r, cfg));
   if (Array.isArray(names) && names.length) {
     const want = new Set(names.map(Core.personKey));
     list = list.filter((r) => want.has(r.key));
@@ -151,22 +155,32 @@ async function sendReminders({ names } = {}) {
   let sent = 0;
   let skipped = 0;
   for (const r of list) {
+    const mine = [].concat(r.overdue, r.today, r.soon, cfg.includeLater ? [].concat(r.later, r.nodate, r.ongoing) : [])
+      .map((it) => ({ it, role: 'dri' }))
+      .concat(r.follow.map((it) => ({ it, role: 'central' })));
+    if (!mine.length) continue;
     const to = emails.get(r.name);
     if (!to) {
-      skipped++;
-      detail.push({ name: r.name, status: 'no_email' });
+      skipped += mine.length;
+      detail.push({ name: r.name, items: mine.length, status: 'no_email' });
       continue;
     }
-    const msg = Core.reminderText(r, cfg, today, appUrl);
-    try {
-      await t.sendMail({ from, to, subject: msg.subject, text: plain(msg.body), html: Html.reminderHtml(r, cfg, today, appUrl) });
-      sent++;
-      detail.push({ name: r.name, email: to, status: 'sent' });
-    } catch (err) {
-      skipped++;
-      console.error(`Reminder to ${to} failed:`, err.message);
-      detail.push({ name: r.name, email: to, status: 'failed', error: String(err.message).slice(0, 200) });
+    let ok = 0;
+    let err = '';
+    for (const { it, role } of mine) {
+      if (sent >= DIGEST_CAP) { skipped++; err = err || 'Daily limit reached'; continue; }
+      const msg = taskMailText({ type: 'daily', role }, it, cfg, today, appUrl, r.name);
+      try {
+        await t.sendMail({ from, to, replyTo: process.env.SMTP_USER, subject: msg.subject, text: plain(msg.body), html: msg.html });
+        sent++;
+        ok++;
+      } catch (e) {
+        skipped++;
+        err = String(e.message).slice(0, 200);
+        console.error(`Reminder to ${to} failed:`, e.message);
+      }
     }
+    detail.push(Object.assign({ name: r.name, email: to, items: mine.length, sent: ok, status: ok ? 'sent' : 'failed' }, err ? { error: err } : {}));
   }
   return { today, sent, skipped, detail };
 }
@@ -228,6 +242,9 @@ function taskMailText(rule, it, cfg, today, appUrl, name) {
   if (rule.type === 'after') {
     subject = `New action item for you: ${v.topic}`;
     lead = `A new action item from the ${it.dept} meeting has you as DRI.`;
+  } else if (days == null) {
+    subject = `Not picked yet: ${v.topic}`;
+    lead = 'This action item has no ETA yet and has not been picked up.';
   } else if (days < 0) {
     subject = `Overdue by ${-days} day${days === -1 ? '' : 's'}: ${v.topic}`;
     lead = `This action item was due on ${Core.fmtLong(v.due)} and is still open.`;
@@ -236,8 +253,11 @@ function taskMailText(rule, it, cfg, today, appUrl, name) {
     subject = `Due ${when}: ${v.topic}`;
     lead = `This action item is due ${when} (${Core.fmtLong(v.due)}).`;
   }
+  // The Central team DRI hears about it too when it is overdue or due today, to follow up.
+  if (rule.role === 'central') lead = `You are ${label('central', 'Central team DRI')} on this one, so please follow up with ${v.dri || 'the DRI'}. ${lead}`;
   const rows = [
     [label('topic', 'Topic'), v.topic],
+    rule.role === 'central' && v.dri ? [label('dri', 'DRI'), v.dri] : null,
     ['Department', it.dept],
     v.f_city ? [label('f_city', 'City'), v.f_city] : null,
     v.f_business ? [label('f_business', 'Business'), v.f_business] : null,
@@ -295,59 +315,6 @@ function dueTaskMails(it, cfg, today, now, hour, done) {
   return out;
 }
 
-// One email per DRI, per review date and per kind of reminder, listing every task in it.
-// Replies to it update tasks by tag, one line each: "#1a2b3c4d Picked - started on it".
-function groupMailText(rule, list, cfg, today, appUrl, name, review) {
-  const label = (key, fallback) => ((cfg.fields.find((f) => f.key === key) || {}).label || fallback);
-  const n = list.length;
-  const depts = [...new Set(list.map((it) => it.dept))];
-  const src = `the ${depts.length === 1 ? depts[0] + ' ' : ''}review${Core.isISODate(review) ? ' on ' + Core.fmtLong(review) : ''}`;
-  let subject;
-  let lead;
-  if (rule.type === 'after') {
-    subject = `${n} new action items for you from ${src}`;
-    lead = `${n} action items from ${src} have you as DRI.`;
-  } else if (rule.type === 'overdue') {
-    subject = `${n} action items overdue (${src})`;
-    lead = `These ${n} action items from ${src} are past their ETA and still open.`;
-  } else {
-    const days = Core.diffDays(list[0].v.due, today);
-    const when = days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
-    subject = `${n} action items due ${when} (${src})`;
-    lead = `These ${n} action items from ${src} are due ${when}.`;
-  }
-  const lines = [`Hi ${String(name || '').trim().split(/\s+/)[0] || 'there'},`, '', lead, ''];
-  list.forEach((it, i) => {
-    const v = it.v;
-    const where = [depts.length > 1 ? it.dept : null, v.f_city, v.f_business].filter(Boolean).join(' · ');
-    lines.push(`${i + 1}. ${v.topic}  ${itemTag(it.id)}`);
-    if (where) lines.push(`   ${where}`);
-    lines.push(`   ${label('due', 'ETA')}: ${Core.isISODate(v.due) ? Core.fmtLong(v.due) : 'not set'} · Status: ${v.status || ''}` +
-      (v.central ? ` · ${label('central', 'Central team DRI')}: ${v.central}` : ''));
-    lines.push('');
-  });
-  const by = list.every((it) => it.v.f_assigned === list[0].v.f_assigned) ? list[0].v.f_assigned : '';
-  if (by) lines.push(`${label('f_assigned', 'Assigned by')}: ${by}`, '');
-  const first = rule.type === 'after'
-    ? 'Please pick these up and update their status in the tracker.'
-    : 'Please update the status, or share a revised ETA for any that are at risk.';
-  const example = `#${String(list[0].id).slice(0, 8)} ${Core.statusOptions(cfg)[1] || 'Picked'} - started on this`;
-  lines.push(
-    first,
-    'You can also reply to this email with one line per task: its tag, then a status and/or a note, e.g.',
-    `   ${example}`,
-    'Each line is added to that task as a status note.',
-    '', 'Thanks,', cfg.sender || 'PMO'
-  );
-  if (appUrl) lines.push('', `Open the tracker: ${appUrl}`);
-  const html = Html.groupHtml({
-    lead, list, showDept: depts.length > 1, name, cfg, today, appUrl, example,
-    footRows: by ? [[label('f_assigned', 'Assigned by'), by]] : [],
-    help: [first, 'You can also reply to this email with one line per task: its tag (shown on each card), then a status and/or a note. Each line is added to that task as a status note. For example:']
-  });
-  return { subject: `${subject} ${REVIEW_TAG}`, body: lines.join('\n'), html };
-}
-
 async function runTaskMails() {
   const t = getTransporter();
   if (!t) return { skipped: true, reason: 'Email is not set up' };
@@ -357,7 +324,7 @@ async function runTaskMails() {
   const { cfg, emails } = await loadContext();
   const items = (await db.pool.query(
     `SELECT id, dept, v, created_at FROM items WHERE coalesce(v->>'status', '') <> $1`, [cfg.doneStatus]
-  )).rows;
+  )).rows.filter((it) => Core.isNotPicked(it.v.status, cfg)); // only items nobody has picked up
   const done = new Set((await db.pool.query(
     `SELECT item_id, kind, ref FROM item_mails m JOIN items i ON i.id = m.item_id WHERE coalesce(i.v->>'status', '') <> $1`,
     [cfg.doneStatus]
@@ -367,21 +334,8 @@ async function runTaskMails() {
   const detail = [];
   const rules = Array.isArray(cfg.taskMails) ? cfg.taskMails : [];
   const toOf = (name) => String(emails.get(name) || '').toLowerCase();
-  const gkey = (to, kind, it) => `${to}|${kind}|${it.v.created || ''}`;
-
-  // "New task" emails wait until the whole review is in: while a task for the same DRI and review
-  // date is younger than N hours, the group is held; then they all go in one email.
-  const waiting = new Set();
-  for (const it of items) {
-    if (done.has(`${it.id}|created|`)) continue;
-    const age = now - new Date(it.created_at).getTime();
-    for (const r of rules.filter((x) => x.type === 'after' && age < x.n * HOUR)) {
-      for (const name of Core.splitDRIs(it.v.dri)) {
-        const to = toOf(name);
-        if (to) waiting.add(gkey(to, ruleKind(r), it));
-      }
-    }
-  }
+  // One email per task: the key holds the task, so tasks are never merged into one email.
+  const gkey = (to, kind, it) => `${to}|${kind}|${it.id}`;
 
   const jobs = []; // one per task and rule: {it, job, sent, failed, held}
   const groups = new Map(); // gkey -> {to, name, rule, kind, review, list, jobs}
@@ -407,13 +361,9 @@ async function runTaskMails() {
   const budget = Math.max(0, Math.min(MAX_PER_RUN, DAILY_CAP - recent));
   let sent = 0;
   let more = false;
-  for (const [k, g] of groups) {
-    if (waiting.has(k)) { g.jobs.forEach((j) => { j.held = true; }); continue; }
+  for (const g of groups.values()) {
     if (sent >= budget) { more = true; g.jobs.forEach((j) => { j.held = true; }); continue; }
-    g.list.sort((a, b) => String(a.v.due || '9').localeCompare(String(b.v.due || '9')));
-    const msg = g.list.length === 1
-      ? taskMailText(g.rule, g.list[0], cfg, today, appUrl, g.name)
-      : groupMailText(g.rule, g.list, cfg, today, appUrl, g.name, g.review);
+    const msg = taskMailText(g.rule, g.list[0], cfg, today, appUrl, g.name);
     try {
       await t.sendMail({ from, to: g.to, replyTo: process.env.SMTP_USER, subject: msg.subject, text: plain(msg.body), html: msg.html });
       sent++;

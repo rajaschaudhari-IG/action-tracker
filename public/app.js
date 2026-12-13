@@ -26,6 +26,11 @@
   function uniq(arr) { var s = Object.create(null); return arr.filter(function (x) { if (s[x]) return false; s[x] = 1; return true; }); }
   function fieldOf(key) { return S.cfg.fields.filter(function (f) { return f.key === key; })[0]; }
   function statusOptions() { return fieldOf('status').options; }
+  // Each status has its own soft colour: Not picked light red, Picked light green, Blocked dark
+  // grey, Deprioritised light grey, Finished green. A status added in Setup gets no colour.
+  var ST_CLS = { notpicked: 'np', picked: 'pk', blocked: 'bl', deprioritised: 'dp', deprioritized: 'dp', finished: 'fn' };
+  function stCls(s) { var k = ST_CLS[norm(s)]; return k ? 'st-' + k : ''; }
+  function stDot(s) { var k = stCls(s); return k ? '<i class="sdot ' + k + '" aria-hidden="true"></i>' : ''; }
   function shownFields() { return S.cfg.fields.filter(function (f) { return !f.hidden; }); }
   function editableDepts() { return S.cfg.departments.filter(function (d) { return C.canEditDept(S.user, d); }); }
   function visibleDeptList() {
@@ -497,7 +502,7 @@
       '<button class="btn sm" data-act="togall">' + (allOpen ? 'Collapse all' : 'Expand all') + '</button></div>';
     if (!depts.length) return html + '<p class="muted">No items match these filters</p></section>';
     html += '<div class="tablewrap"><table class="matrix drilltable"><thead><tr><th>Department / ' + (by === 'central' ? 'Central team DRI' : 'DRI') + '</th>' +
-      sts.map(function (s) { return '<th class="num">' + esc(s) + '</th>'; }).join('') + '<th class="num">Overdue</th><th class="num">Total</th></tr></thead><tbody>';
+      sts.map(function (s) { return '<th class="num">' + stDot(s) + esc(s) + '</th>'; }).join('') + '<th class="num">Overdue</th><th class="num">Total</th></tr></thead><tbody>';
     depts.forEach(function (d) {
       var dItems = items.filter(function (it) { return it.dept === d; }), t = tally(dItems, by), dk = 'd:' + d, dOpen = !!S.open[dk];
       html += '<tr class="lvl1"><td><button class="drillbtn" data-act="tog" data-k="' + esc(dk) + '" aria-expanded="' + dOpen + '">' + chev(dOpen) + esc(d) + '</button></td>' +
@@ -642,7 +647,7 @@
       }
       html += '<section class="card track"><div class="card-h"><h2>' + esc(g || 'All departments') + '</h2><span class="meta">' + items.length + ' items</span></div>' +
         '<div class="tablewrap"><table class="matrix"><thead><tr><th>' + (by === 'central' ? 'Central team DRI' : 'DRI') + '</th>' +
-        sts.map(function (s) { return '<th class="num">' + esc(s) + '</th>'; }).join('') + '<th class="num">Overdue</th><th class="num">Total</th></tr></thead><tbody>' +
+        sts.map(function (s) { return '<th class="num">' + stDot(s) + esc(s) + '</th>'; }).join('') + '<th class="num">Overdue</th><th class="num">Total</th></tr></thead><tbody>' +
         list.map(function (r) {
           return '<tr><td>' + (r.name ? esc(r.name) : '<span class="muted">Not set</span>') + '</td>' +
             sts.map(function (s, i) { return cell(r, s, r.n[s] || 0, i === 0); }).join('') +
@@ -1018,7 +1023,7 @@
         var val = it.v[f.key];
         if (f.key === 'topic') return '<td class="topic"><span class="lnk" data-act="open" data-id="' + it.id + '">' + esc(val) + '</span></td>';
         if (f.key === 'status') {
-          return '<td>' + (C.canUpdateStatusAtAll(S.user) ? '<button class="btn sm" data-act="status" data-id="' + it.id + '">' + esc(val) + '</button>' : esc(val)) + '</td>';
+          return '<td>' + (C.canUpdateStatusAtAll(S.user) ? '<button class="spill ' + stCls(val) + '" data-act="status" data-id="' + it.id + '" title="Change status">' + esc(val) + '</button>' : '<span class="spill ' + stCls(val) + '">' + esc(val) + '</span>') + '</td>';
         }
         return '<td>' + esc(fmtVal(f, val)) + '</td>';
       }).join('');
@@ -1069,7 +1074,7 @@
     statusOptions().forEach(function (s) {
       var col = list.filter(function (it) { return it.v.status === s; })
         .sort(function (a, b) { return (a.v.due || '9999').localeCompare(b.v.due || '9999'); });
-      html += '<div class="col" data-drop="' + esc(s) + '"><h3><span>' + esc(s) + '</span><span class="muted">' + col.length + '</span></h3>' +
+      html += '<div class="col ' + stCls(s) + '" data-drop="' + esc(s) + '"><h3><span>' + stDot(s) + esc(s) + '</span><span class="muted">' + col.length + '</span></h3>' +
         col.map(function (it) {
           var drag = C.canEditDept(S.user, it.dept) || S.user.role === 'edit';
           return '<div class="kcard" data-act="open" data-id="' + it.id + '"' + (drag ? ' draggable="true"' : '') + '>' + esc(it.v.topic) +
@@ -1299,7 +1304,7 @@
     var c = S.cfg, rules = c.taskMails || [], dg = c.digest || { on: false, days: [] };
     var hour = hourLabel(c.mailHour == null ? 9 : c.mailHour);
     var digest = dg.on && dg.days.length
-      ? 'The daily digest goes to each DRI at ' + hour + ' on ' + dg.days.map(function (d) { return DAY_NAMES[d]; }).join(', ') + '.'
+      ? 'Every ' + dg.days.map(function (d) { return DAY_NAMES[d]; }).join(', ') + ' at ' + hour + ', each DRI gets one email per Not picked item. Picked, Blocked, Deprioritised and Finished items get no emails.'
       : 'The daily digest is off.';
     var task = rules.length
       ? 'Each task also emails its DRI ' + rules.map(C.mailRuleText).join('; ') + ' (ETA emails from ' + hour + ').'
@@ -1308,7 +1313,8 @@
       (C.canConfigure(S.user) ? ' <button type="button" class="linkbtn" data-act="nav" data-v="setup">Change the schedule</button>' : '') + '</p>';
   }
   function viewReminders() {
-    var list = C.buildReminders(S.items, S.cfg, S.today).filter(function (r) { return C.reminderHasContent(r, S.cfg); });
+    // Same as the automatic emails: only items nobody has picked up, one email per item.
+    var list = C.buildReminders(S.items.filter(function (it) { return C.isNotPicked(it.v.status, S.cfg); }), S.cfg, S.today).filter(function (r) { return C.reminderHasContent(r, S.cfg); });
     var canSend = C.canSendReminders(S.user) && S.mailEnabled;
     var lr = S.lastRun;
     var html = '<div class="head"><h1>Reminders</h1><span class="muted">' +

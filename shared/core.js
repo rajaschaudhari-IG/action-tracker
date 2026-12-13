@@ -85,6 +85,8 @@
     var f = (cfg.fields || []).filter(function (x) { return x.key === 'status'; })[0];
     return f ? f.options : [];
   }
+  // Automatic emails are only about items nobody has picked up yet: the first status (or none).
+  function isNotPicked(status, cfg) { var s = String(status || '').trim(); return !s || s === statusOptions(cfg)[0]; }
   // Can this user set this status on an item in this dept?
   // A DRI (Edit) may move an item to any status except back to the first, "not picked" one.
   function canSetStatus(u, dept, status, cfg) {
@@ -271,7 +273,7 @@
   return {
     ROLES: ROLES, ROLE_LABELS: ROLE_LABELS, FIELD_TYPES: FIELD_TYPES, BUILTIN_KEYS: BUILTIN_KEYS,
     DEFAULT_CONFIG: DEFAULT_CONFIG, CITIES: CITIES, STATUSES: STATUSES, MAIL_TYPES: MAIL_TYPES, MAIL_TYPE_LABELS: MAIL_TYPE_LABELS,
-    isQuiet: isQuiet, mailRuleText: mailRuleText, statusOptions: statusOptions, matchPerson: matchPerson, openCount: openCount, BUCKETS: BUCKETS, BUCKET_LABELS: BUCKET_LABELS,
+    isQuiet: isQuiet, isNotPicked: isNotPicked, mailRuleText: mailRuleText, statusOptions: statusOptions, matchPerson: matchPerson, openCount: openCount, BUCKETS: BUCKETS, BUCKET_LABELS: BUCKET_LABELS,
     clone: clone, isAdmin: isAdmin, isAdminPlus: isAdminPlus, visibleDepts: visibleDepts,
     canSeeDept: canSeeDept, canEditDept: canEditDept, canEditAny: canEditAny, canSetStatus: canSetStatus,
     canUpdateStatusAtAll: canUpdateStatusAtAll, canManageReminders: canManageReminders,

@@ -835,3 +835,40 @@ input[type=file]:focus-visible::file-selector-button { border-color: var(--accen
 
 /* Board card: the business type as a small tag next to the department. */
 .kcard .meta .kbiz { padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+
+/* ---------- status colours ----------
+ * Soft, not loud: each status sets a tint (--st-bg), its text (--st-fg) and a dot (--st-dot).
+ * Not picked light red, Picked light green, Blocked dark grey, Deprioritised light grey,
+ * Finished green. Used by the status pill in tables, the Board columns and the table headers. */
+.st-np { --st-bg: #f6e4e1; --st-fg: #9a4a40; --st-dot: #d98a80; }
+.st-pk { --st-bg: #e3f1e7; --st-fg: #2f7350; --st-dot: #7fc39a; }
+.st-bl { --st-bg: #5e6266; --st-fg: #f4f5f5; --st-dot: #5e6266; }
+.st-dp { --st-bg: #eceeef; --st-fg: #6a7076; --st-dot: #b8bdc1; }
+.st-fn { --st-bg: #3d9469; --st-fg: #ffffff; --st-dot: #3d9469; }
+[data-theme="dark"] .st-np { --st-bg: rgba(217, 122, 110, 0.16); --st-fg: #eba79e; --st-dot: #d98a80; }
+[data-theme="dark"] .st-pk { --st-bg: rgba(127, 195, 154, 0.15); --st-fg: #9fd3b2; --st-dot: #7fc39a; }
+[data-theme="dark"] .st-bl { --st-bg: #4b4f53; --st-fg: #eceeef; --st-dot: #8a8f94; }
+[data-theme="dark"] .st-dp { --st-bg: rgba(255, 255, 255, 0.06); --st-fg: #a2a7ab; --st-dot: #6f7478; }
+[data-theme="dark"] .st-fn { --st-bg: #3d8f66; --st-fg: #f4fbf7; --st-dot: #5fae86; }
+
+.spill {
+  display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border: 0; border-radius: 999px;
+  background: var(--st-bg, var(--raised)); color: var(--st-fg, var(--text-2)); font: 500 12px/1 var(--sans); white-space: nowrap;
+}
+button.spill { cursor: pointer; transition: filter 150ms var(--ease), box-shadow 150ms var(--ease), transform 120ms var(--ease); }
+@media (hover: hover) { button.spill:hover { filter: brightness(0.96); box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-dot, var(--accent)) 35%, transparent); } }
+button.spill:active { transform: scale(0.97); }
+button.spill:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+
+.sdot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--st-dot); vertical-align: 0; flex: none; }
+th .sdot { margin-right: 5px; }
+.col h3 > span:first-child { display: inline-flex; align-items: center; }
+
+/* Board: each column carries a light wash of its status colour. */
+.col.st-np, .col.st-pk, .col.st-dp { background: color-mix(in srgb, var(--st-bg) 70%, var(--raised)); }
+.col.st-bl { background: color-mix(in srgb, var(--st-bg) 16%, var(--raised)); }
+.col.st-fn { background: color-mix(in srgb, var(--st-bg) 14%, var(--raised)); }
+[data-theme="dark"] .col.st-np, [data-theme="dark"] .col.st-pk, [data-theme="dark"] .col.st-dp { background: color-mix(in srgb, var(--st-bg) 100%, var(--raised)); }
+[data-theme="dark"] .col.st-bl { background: color-mix(in srgb, var(--st-bg) 35%, var(--raised)); }
+[data-theme="dark"] .col.st-fn { background: color-mix(in srgb, var(--st-bg) 22%, var(--raised)); }
+.col.drop { background: color-mix(in srgb, var(--accent-soft) 60%, var(--raised)); }
