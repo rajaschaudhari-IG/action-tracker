@@ -1125,7 +1125,7 @@
           '" aria-label="Remove ' + esc(n) + '">×</button></span>';
       }).join('') +
       (left.length || !chosen.length ? '<select data-on-change="pickadd" aria-label="' + esc(f.label) + '"' + (f.required && !chosen.length ? ' required' : '') + '>' +
-        '<option value="">' + (chosen.length ? 'Add another…' : left.length ? 'Choose a person…' : 'No users yet') + '</option>' +
+        '<option value="">' + (chosen.length ? 'Add another…' : left.length ? 'Choose a person…' : 'Nobody added yet') + '</option>' +
         left.map(function (n) { return '<option>' + esc(n) + '</option>'; }).join('') + '</select>' : '');
   }
   function redrawPick(box, chosen, focus) {
@@ -1333,28 +1333,26 @@
         (canSend ? '<button class="btn sm" data-act="sendone" data-name="' + esc(r.name) + '">' + icon('send') + 'Send now</button>' : '') + '</div></div>';
     }).join('') + '</div>' : '<div class="card empty">No DRI has open items that need a reminder.</div>';
 
-    html += '<div class="head sub"><h2>DRI contacts</h2><span class="muted">Used for reminder emails. If a DRI has no contact, an app user with the same name is used.</span><span class="sp"></span>' +
-      '<button class="btn" data-act="editcontact" data-name="">' + icon('plus') + 'Add contact</button></div>';
-    html += S.people.length ? '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th></th></tr></thead><tbody>' +
-      S.people.map(function (p) {
-        return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.email) + '</td><td>' + esc(p.phone) + '</td><td class="row">' +
-          '<button class="btn sm" data-act="editcontact" data-name="' + esc(p.name) + '">Edit</button>' +
-          (C.isAdmin(S.user) ? '<button class="btn sm danger" data-act="delcontact" data-key="' + esc(p.key) + '">Remove</button>' : '') + '</td></tr>';
-      }).join('') + '</tbody></table></div>' : '<div class="card empty">No contacts yet. Add them here or include DRI Email / DRI Phone columns in a bulk upload.</div>';
+    // Admin plus manages these under Users & roles; Edit plus, who can't open that page, keeps them here.
+    html += C.canManageUsers(S.user)
+      ? '<div class="head sub"><h2>Who gets the emails</h2></div><div class="card row"><span class="muted">' + S.people.filter(function (p) { return p.email; }).length +
+        ' email-only people, plus every login user. Add or change them under Users & roles.</span><span class="sp"></span>' +
+        '<button class="btn" data-act="nav" data-v="users">' + icon('users') + 'Users & roles</button></div>'
+      : peopleSection();
     return html;
   }
 
   function openContact(name) {
     var p = name ? (personFor(name) || { name: name, email: '', phone: '' }) : { name: '', email: '', phone: '' };
-    openModal('<form data-form="contact"><h2>DRI contact</h2>' +
-      '<label class="f"><span>Name (must match the DRI name)</span><input type="text" name="name" required value="' + esc(p.name) + '"></label>' +
-      '<label class="f"><span>Email</span><input type="email" name="email" value="' + esc(p.email) + '"></label>' +
-      '<label class="f"><span>Phone / WhatsApp (with country code, e.g. 919812345678)</span><input type="text" name="phone" value="' + esc(p.phone) + '"></label>' +
+    openModal('<form data-form="contact"><h2>' + (name ? 'Edit person' : 'Add email-only person') + '</h2><p class="muted small">No login needed. They get the automatic emails for tasks where they are DRI or Central team DRI.</p>' +
+      '<div class="grid2"><label class="f"><span>Name</span><input type="text" name="name" required maxlength="200" autocomplete="off" value="' + esc(p.name) + '"' + (name ? ' readonly title="To rename, remove this person and add them again"' : '') + '></label>' +
+      '<label class="f"><span>Email</span><input type="email" name="email" required autocomplete="off" value="' + esc(p.email) + '"></label></div>' +
+      '<label class="f"><span>Phone / WhatsApp (optional, with country code, e.g. 919812345678)</span><input type="text" name="phone" value="' + esc(p.phone) + '"></label>' +
       '<div class="err"></div><div class="foot"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>');
   }
   function saveContactForm(form) {
     api('PUT', '/people', { name: form.name.value, email: form.email.value, phone: form.phone.value })
-      .then(function () { closeModal(); toast('Contact saved'); return refresh(); })
+      .then(function () { closeModal(); toast('Saved. They can now be picked as DRI'); return refresh(); })
       .catch(function (e) { $('.err', form).textContent = e.message; });
   }
   function sendReminders(names) {
@@ -1960,8 +1958,8 @@
     }).join('');
   }
   function viewUsers() {
-    var html = '<div class="head"><h1>Users & roles</h1><span class="sp"></span><button class="btn primary" data-act="adduser">' + icon('plus') + 'Add user</button></div>' +
-      '<p class="muted small">Admin plus and Admin see every department. Edit plus needs at least one department. Edit and View with no department picked see all departments.</p>';
+    var html = '<div class="head"><h1>Users & roles</h1><span class="sp"></span><button class="btn primary" data-act="adduser">' + icon('plus') + 'Add login user</button></div>' +
+      '<p class="muted small">Logins are only for people who use the tracker. Anyone who just needs the emails goes under Email-only people below. Admin plus and Admin see every department. Edit plus needs at least one department. Edit and View with no department picked see all departments.</p>';
     if (!S.users) return html + '<div class="card empty">Loading…</div>';
     return html + '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Departments</th><th>Last login</th><th></th></tr></thead><tbody>' +
       S.users.map(function (u) {
@@ -1974,7 +1972,20 @@
           '<td class="small muted">' + esc(u.lastLoginAt ? fmtTime(u.lastLoginAt) : 'Never') + '</td>' +
           '<td class="row"><button class="btn sm" data-act="ureset" data-id="' + u.id + '">Reset password</button>' +
           '<button class="btn sm' + (u.active ? ' danger' : '') + '" data-act="uactive" data-id="' + u.id + '">' + (u.active ? 'Deactivate' : 'Activate') + '</button></td></tr>';
-      }).join('') + '</tbody></table></div>';
+      }).join('') + '</tbody></table></div>' + peopleSection();
+  }
+  // People who only get emails: no login, no password. They can be picked as DRI or Central
+  // team DRI, and every automatic email for their tasks goes to the address saved here.
+  function peopleSection() {
+    var html = '<div class="head sub"><h2>Email-only people</h2><span class="sp"></span>' +
+      '<button class="btn" data-act="editcontact" data-name="">' + icon('plus') + 'Add person</button></div>' +
+      '<p class="muted small">No login needed. Add a name and email and they can be picked as DRI; reminders, overdue alerts and new-task emails reach them automatically, and they can reply by email to update a task.</p>';
+    return html + (S.people.length ? '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th></th></tr></thead><tbody>' +
+      S.people.map(function (p) {
+        return '<tr><td>' + esc(p.name) + '</td><td>' + (p.email ? esc(p.email) : '<span class="badge">no email</span>') + '</td><td>' + esc(p.phone) + '</td><td class="row">' +
+          '<button class="btn sm" data-act="editcontact" data-name="' + esc(p.name) + '">Edit</button>' +
+          (C.isAdmin(S.user) ? '<button class="btn sm danger" data-act="delcontact" data-key="' + esc(p.key) + '">Remove</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>' : '<div class="card empty">Nobody yet. Add people here, or include DRI Email columns in a bulk upload.</div>');
   }
   function updateUser(id, patch) {
     return api('PUT', '/users/' + id, patch).then(function (r) {

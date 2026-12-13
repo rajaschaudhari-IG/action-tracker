@@ -352,7 +352,13 @@ api.get('/data', auth, a(async (req, res) => {
   const people = Core.canManageReminders(u)
     ? (await db.pool.query('SELECT key, name, email, phone FROM people ORDER BY name')).rows
     : [];
-  const userNames = (await db.pool.query('SELECT name FROM users WHERE active ORDER BY name')).rows.map((x) => x.name);
+  // Everyone who can be a DRI: login users and the email-only people. Names only; emails stay
+  // with those who manage them.
+  const named = (await db.pool.query(
+    `SELECT name FROM users WHERE active UNION SELECT name FROM people WHERE email <> '' ORDER BY name`
+  )).rows.map((x) => x.name);
+  const seenName = new Set();
+  const userNames = named.filter((n) => { const k = Core.personKey(n); if (!k || seenName.has(k)) return false; seenName.add(k); return true; });
   res.json({
     user: publicUser(u),
     config: cfg,
