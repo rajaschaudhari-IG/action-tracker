@@ -127,8 +127,8 @@ async function loadContext() {
 }
 
 /**
- * Builds and sends today's reminders: one email per Not picked action item, to each of its DRIs
- * (and to the Central team DRI when it is overdue or due today). Items someone has picked up,
+ * Builds and sends today's reminders: one email per Not picked action item, to each of its DRIs.
+ * Central team DRIs get no emails. Items someone has picked up,
  * blocked, deprioritised or finished get no email.
  * names: optional list of DRI names to limit to.
  * Returns {sent, skipped, detail: [{name, email, items, status, error?}]}; sent counts emails.
@@ -156,8 +156,7 @@ async function sendReminders({ names } = {}) {
   let skipped = 0;
   for (const r of list) {
     const mine = [].concat(r.overdue, r.today, r.soon, cfg.includeLater ? [].concat(r.later, r.nodate, r.ongoing) : [])
-      .map((it) => ({ it, role: 'dri' }))
-      .concat(r.follow.map((it) => ({ it, role: 'central' })));
+      .map((it) => ({ it, role: 'dri' }));
     if (!mine.length) continue;
     const to = emails.get(r.name);
     if (!to) {
@@ -253,11 +252,8 @@ function taskMailText(rule, it, cfg, today, appUrl, name) {
     subject = `Due ${when}: ${v.topic}`;
     lead = `This action item is due ${when} (${Core.fmtLong(v.due)}).`;
   }
-  // The Central team DRI hears about it too when it is overdue or due today, to follow up.
-  if (rule.role === 'central') lead = `You are ${label('central', 'Central team DRI')} on this one, so please follow up with ${v.dri || 'the DRI'}. ${lead}`;
   const rows = [
     [label('topic', 'Topic'), v.topic],
-    rule.role === 'central' && v.dri ? [label('dri', 'DRI'), v.dri] : null,
     ['Department', it.dept],
     v.f_city ? [label('f_city', 'City'), v.f_city] : null,
     v.f_business ? [label('f_business', 'Business'), v.f_business] : null,

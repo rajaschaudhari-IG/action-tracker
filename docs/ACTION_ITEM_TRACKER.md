@@ -424,6 +424,7 @@ Users who must change their password can only call `/auth/me`, `/auth/password` 
 | PUT | `/items/:id` | same | `{dept, v, note?}` → `{item}`; Assigned by never changes; a status change adds a note entry |
 | PATCH | `/items/:id/status` | anyone allowed to update status | `{status, note?}` → `{item}`. View users get 403. Edit users cannot move an item back to the first status (400) and need a note for the done status (Finished) |
 | PATCH | `/items/:id/notes` | Admin plus, Admin, Edit (own depts) | `{text}` → `{item}`. Changes only the Notes field; View users get 403 |
+| PUT | `/central-tags` | Admin plus | `{name, central}` → `{tags, filled}`. Tags a person (login user or email-only) with their Central team DRI; empty `central` removes it. Items where they are DRI and that have no Central team DRI get it at once, and so do new, edited and uploaded items |
 | DELETE | `/items/:id` | Admin plus, Admin | – |
 | POST | `/items/bulk` | same | `{items: [{dept, v, note?}], notify?}` (≤ 3000) → `{inserted, duplicates, rejected: [{row, error}]}`. Only Topic is required. Empty Assigned by becomes the uploader. Without `notify: true` the items get no "new task" email |
 | POST | `/items/bulk-delete` | same | `{ids}` (≤ 5000) → `{deleted}`; only deletes items the user may edit |

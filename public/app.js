@@ -306,7 +306,7 @@
   /* ================= data ================= */
   function loadData() {
     return api('GET', '/data').then(function (d) {
-      S.user = d.user; S.cfg = d.config; S.items = d.items; S.people = d.people; S.userNames = d.userNames || [];
+      S.user = d.user; S.cfg = d.config; S.items = d.items; S.people = d.people; S.userNames = d.userNames || []; S.centralTags = d.centralTags || [];
       S.mailEnabled = d.mailEnabled; S.today = d.today; S.lastRun = d.lastReminderRun;
       var ids = {}; S.items.forEach(function (i) { ids[i.id] = 1; });
       Object.keys(S.sel).forEach(function (id) { if (!ids[id]) delete S.sel[id]; });
@@ -1335,7 +1335,7 @@
   }
   function viewReminders() {
     // Same as the automatic emails: only items nobody has picked up, one email per item.
-    var list = C.buildReminders(S.items.filter(function (it) { return C.isNotPicked(it.v.status, S.cfg); }), S.cfg, S.today).filter(function (r) { return C.reminderHasContent(r, S.cfg); });
+    var list = C.buildReminders(S.items.filter(function (it) { return C.isNotPicked(it.v.status, S.cfg); }), S.cfg, S.today).filter(function (r) { return C.reminderHasContent(r, S.cfg) && C.openCount(r); });
     var canSend = C.canSendReminders(S.user) && S.mailEnabled;
     var lr = S.lastRun;
     var html = '<div class="head"><h1>Reminders</h1><span class="muted">' +
@@ -1993,11 +1993,22 @@
       return '<button type="button" class="chip' + (selected.indexOf(d) !== -1 ? ' on' : '') + '" ' + attrs + ' data-dept="' + esc(d) + '">' + esc(d) + '</button>';
     }).join('');
   }
+  // Who is this person's Central team DRI? Items where they are DRI get that person automatically.
+  function centralSelect(name) {
+    var k = C.personKey(name);
+    var cur = ((S.centralTags || []).filter(function (t) { return C.personKey(t.name) === k; })[0] || {}).central || '';
+    var opts = (S.userNames || []).filter(function (n) { return C.personKey(n) !== k; });
+    if (cur && opts.map(C.personKey).indexOf(C.personKey(cur)) === -1) opts.unshift(cur);
+    return '<select class="csel" data-on-change="ucentral" data-name="' + esc(name) + '" aria-label="Central team DRI for ' + esc(name) + '">' +
+      '<option value="">None</option>' + opts.map(function (n) {
+        return '<option' + (C.personKey(n) === C.personKey(cur) ? ' selected' : '') + '>' + esc(n) + '</option>';
+      }).join('') + '</select>';
+  }
   function viewUsers() {
     var html = '<div class="head"><h1>Users & roles</h1><span class="sp"></span><button class="btn primary" data-act="adduser">' + icon('plus') + 'Add login user</button></div>' +
-      '<p class="muted small">Logins are only for people who use the tracker. Anyone who just needs the emails goes under Email-only people below. <b>Admin plus</b> does everything and manages users. <b>Admin</b> adds, edits and deletes action items in every department. <b>Edit</b> sees their departments and can change status, add status notes and edit Notes. <b>View</b> only sees their departments. Pick <b>All</b> to give Edit or View every department.</p>';
+      '<p class="muted small">Logins are only for people who use the tracker. Anyone who just needs the emails goes under Email-only people below. <b>Admin plus</b> does everything and manages users. <b>Admin</b> adds, edits and deletes action items in every department. <b>Edit</b> sees their departments and can change status, add status notes and edit Notes. <b>View</b> only sees their departments. Pick <b>All</b> to give Edit or View every department. Give a person a <b>Central team DRI</b> and it is filled in on every item where they are DRI.</p>';
     if (!S.users) return html + '<div class="card empty">Loading…</div>';
-    return html + '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Departments</th><th>Last login</th><th></th></tr></thead><tbody>' +
+    return html + '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Departments</th><th>Central team DRI</th><th>Last login</th><th></th></tr></thead><tbody>' +
       S.users.map(function (u) {
         var admin = u.role === 'admin_plus' || u.role === 'admin';
         return '<tr' + (u.active ? '' : ' class="muted"') + '><td>' + esc(u.name) + (u.active ? '' : ' <span class="badge">inactive</span>') +
@@ -2005,7 +2016,7 @@
           '<td><select data-on-change="urole" data-id="' + u.id + '">' + C.ROLES.map(function (r) {
             return '<option value="' + r + '"' + (r === u.role ? ' selected' : '') + '>' + esc(C.ROLE_LABELS[r]) + '</option>';
           }).join('') + '</select></td><td>' + (admin ? '<span class="muted small">All</span>' : deptChips(u.departments, 'data-act="udept" data-id="' + u.id + '"')) + '</td>' +
-          '<td class="small muted">' + esc(u.lastLoginAt ? fmtTime(u.lastLoginAt) : 'Never') + '</td>' +
+          '<td>' + centralSelect(u.name) + '</td><td class="small muted">' + esc(u.lastLoginAt ? fmtTime(u.lastLoginAt) : 'Never') + '</td>' +
           '<td class="row"><button class="btn sm" data-act="ureset" data-id="' + u.id + '">Reset password</button>' +
           '<button class="btn sm' + (u.active ? ' danger' : '') + '" data-act="uactive" data-id="' + u.id + '">' + (u.active ? 'Deactivate' : 'Activate') + '</button></td></tr>';
       }).join('') + '</tbody></table></div>' + peopleSection();
@@ -2016,9 +2027,9 @@
     var html = '<div class="head sub"><h2>Email-only people</h2><span class="sp"></span>' +
       '<button class="btn" data-act="editcontact" data-name="">' + icon('plus') + 'Add person</button></div>' +
       '<p class="muted small">No login needed. Add a name and email and they can be picked as DRI; reminders, overdue alerts and new-task emails reach them automatically, and they can reply by email to update a task.</p>';
-    return html + (S.people.length ? '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th></th></tr></thead><tbody>' +
+    return html + (S.people.length ? '<div class="tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Central team DRI</th><th></th></tr></thead><tbody>' +
       S.people.map(function (p) {
-        return '<tr><td>' + esc(p.name) + '</td><td>' + (p.email ? esc(p.email) : '<span class="badge">no email</span>') + '</td><td>' + esc(p.phone) + '</td><td class="row">' +
+        return '<tr><td>' + esc(p.name) + '</td><td>' + (p.email ? esc(p.email) : '<span class="badge">no email</span>') + '</td><td>' + esc(p.phone) + '</td><td>' + centralSelect(p.name) + '</td><td class="row">' +
           '<button class="btn sm" data-act="editcontact" data-name="' + esc(p.name) + '">Edit</button>' +
           (C.isAdmin(S.user) ? '<button class="btn sm danger" data-act="delcontact" data-key="' + esc(p.key) + '">Remove</button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '<div class="card empty">Nobody yet. Add people here, or include DRI Email columns in a bulk upload.</div>');
@@ -2238,7 +2249,14 @@
   var ON = {
     pickadd: function (el) {
       var box = el.closest('.pick');
-      if (el.value) redrawPick(box, pickValues(box).concat(el.value), true);
+      if (!el.value) return;
+      redrawPick(box, pickValues(box).concat(el.value), true);
+      // Picking a DRI fills in their tagged Central team DRI, if none is chosen yet.
+      var cbox = box.getAttribute('data-pick') === 'dri' && $('[data-pick="central"]', box.closest('form'));
+      if (cbox && !pickValues(cbox).length) {
+        var c = C.centralFor(pickValues(box).join(', '), S.centralTags);
+        if (c) redrawPick(cbox, C.splitDRIs(c), false);
+      }
     },
     filter: function (el) { S.f[el.getAttribute('data-k')] = el.value; render(); },
     facet: function (el) { S.f.fx[el.getAttribute('data-k')] = el.value; render(); },
@@ -2292,6 +2310,15 @@
     soondays: function (el) { S.draft.soonDays = parseInt(el.value, 10) || 0; },
     sender: function (el) { S.draft.sender = el.value; },
     inclater: function (el) { S.draft.includeLater = el.checked; },
+    ucentral: function (el) {
+      var name = el.getAttribute('data-name'), central = el.value;
+      el.disabled = true;
+      api('PUT', '/central-tags', { name: name, central: central }).then(function (r) {
+        S.centralTags = r.tags;
+        toast(central ? name + ' → ' + central + (r.filled ? '. Added to ' + r.filled + (r.filled === 1 ? ' item' : ' items') + ' without one' : '') : 'Central team DRI removed for ' + name);
+        return refresh();
+      }).catch(function (e) { fail(e); render(); });
+    },
     urole: function (el) {
       var u = userById(el.getAttribute('data-id')), role = el.value;
       var patch = { role: role };

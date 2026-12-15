@@ -183,6 +183,17 @@
     return byFirst.length === 1 ? byFirst[0] : null;
   }
 
+  // Central team DRI tags, set per person in Users & roles: [{name, central}]. Returns the
+  // Central team DRI(s) for an item's DRI(s), joined with commas, or '' when none is tagged.
+  function centralFor(dri, tags) {
+    var out = [];
+    splitDRIs(dri).forEach(function (n) {
+      var t = matchPerson(n, tags || []);
+      if (t && t.central && out.map(personKey).indexOf(personKey(t.central)) === -1) out.push(t.central);
+    });
+    return out.join(', ');
+  }
+
   /* ---------- reminders ---------- */
   // Returns [{name, key, overdue, today, soon, later, ongoing, nodate, follow}] for every person with open items.
   // by = 'dri' (default) groups by DRI and adds `follow`: overdue or due-today items the person
@@ -273,7 +284,7 @@
   return {
     ROLES: ROLES, ROLE_LABELS: ROLE_LABELS, FIELD_TYPES: FIELD_TYPES, BUILTIN_KEYS: BUILTIN_KEYS,
     DEFAULT_CONFIG: DEFAULT_CONFIG, CITIES: CITIES, STATUSES: STATUSES, MAIL_TYPES: MAIL_TYPES, MAIL_TYPE_LABELS: MAIL_TYPE_LABELS,
-    isQuiet: isQuiet, isNotPicked: isNotPicked, mailRuleText: mailRuleText, statusOptions: statusOptions, matchPerson: matchPerson, openCount: openCount, BUCKETS: BUCKETS, BUCKET_LABELS: BUCKET_LABELS,
+    isQuiet: isQuiet, isNotPicked: isNotPicked, centralFor: centralFor, mailRuleText: mailRuleText, statusOptions: statusOptions, matchPerson: matchPerson, openCount: openCount, BUCKETS: BUCKETS, BUCKET_LABELS: BUCKET_LABELS,
     clone: clone, isAdmin: isAdmin, isAdminPlus: isAdminPlus, visibleDepts: visibleDepts,
     canSeeDept: canSeeDept, canEditDept: canEditDept, canEditAny: canEditAny, canEditNotes: canEditNotes, canSetStatus: canSetStatus,
     canUpdateStatusAtAll: canUpdateStatusAtAll, canManageReminders: canManageReminders,

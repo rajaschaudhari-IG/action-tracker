@@ -48,11 +48,12 @@ Everything runs on free plans: GitHub Pages, Render, Neon, GitHub Actions, and G
 **Email**
 - Per-task emails to the DRI on rules you set: *N hours after it is added*, *N days before the ETA*, *N days after the ETA*.
 - **One email per action item, Not picked only:** every automatic email is about one task, and only tasks still *Not picked* get one. Picked, Blocked, Deprioritised and Finished tasks get none.
-- A daily reminder on the days and at the hour you choose (IST): one email per Not picked task to its DRI, and to the Central team DRI when it is overdue or due today. At most 140 a day.
+- A daily reminder on the days and at the hour you choose (IST): one email per Not picked task to its DRI. Central team DRIs get no automatic emails. At most 140 a day.
 - Replies to task emails become status notes. A first line like `Status: Picked` also changes the status.
 - Sent from the Google Workspace account in `SMTP_USER` (currently rajas.chaudhari@impactguru.com). In that Gmail, tracker emails and replies get the label **Action tracker**; nothing is ever deleted.
 
 **Admin**
+- **Central team DRI tags:** in Users & roles, give each person a Central team DRI; it is filled in on every item where they are DRI (existing ones without one, and every new, edited or uploaded one). Central team DRIs get no automatic emails.
 - Four roles: Admin plus (everything, plus users and setup), Admin (adds, edits and deletes items everywhere), Edit (their departments: status, status notes and the Notes field) and View (their departments, read only). Edit and View can be given All departments. Permissions are enforced on the server.
 - Custom fields, departments, statuses and the email schedule, editable in **Fields & setup**.
 - Bulk upload from Excel or CSV, with column mapping and smart matching of dates, departments, cities and statuses.

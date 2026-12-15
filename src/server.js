@@ -90,6 +90,19 @@ function autoFill(v, cfg, user) {
     v.due = Core.addDays(Core.todayISO(TZ), cfg.defaultEtaDays);
   }
 }
+// Central team DRI tags: [{name, central}], one per person, kept in settings and set in Users & roles.
+async function centralTags(client = db.pool) {
+  const r = await client.query(`SELECT value FROM settings WHERE key = 'central_tags'`);
+  return Array.isArray(r.rows[0] && r.rows[0].value) ? r.rows[0].value : [];
+}
+// An item without a Central team DRI takes the one tagged for its DRI.
+function fillCentral(v, tags) {
+  if (String(v.central || '').trim() || !v.dri) return false;
+  const c = Core.centralFor(v.dri, tags);
+  if (!c) return false;
+  v.central = c;
+  return true;
+}
 function addNote(notes, entry) {
   return [entry].concat(Array.isArray(notes) ? notes : []).slice(0, 50);
 }
@@ -365,6 +378,7 @@ api.get('/data', auth, a(async (req, res) => {
     items: r.rows.map(rowToItem),
     people,
     userNames,
+    centralTags: await centralTags(),
     mailEnabled: mailer.mailEnabled(),
     today: Core.todayISO(TZ),
     lastReminderRun: Core.canManageReminders(u) ? await mailer.lastRun() : null
@@ -384,6 +398,7 @@ api.post('/items', auth, a(async (req, res) => {
   const { dept, v } = V.cleanItem(req.body, cfg, { strict: true });
   if (!Core.canEditDept(req.user, dept)) throw deny();
   autoFill(v, cfg, req.user);
+  fillCentral(v, await centralTags());
   const note = V.cleanNote(req.body.note);
   const notes = note ? [noteEntry(req.user, v.status, note)] : [];
   const r = await db.pool.query(
@@ -399,6 +414,7 @@ api.put('/items/:id', auth, a(async (req, res) => {
   const old = await loadItem(req.params.id);
   const { dept, v } = V.cleanItem(req.body, cfg, { strict: true });
   if (!Core.canEditDept(req.user, old.dept) || !Core.canEditDept(req.user, dept)) throw deny();
+  fillCentral(v, await centralTags());
   // "Assigned by" stays whoever added the task.
   if (old.v.f_assigned) v.f_assigned = old.v.f_assigned; else delete v.f_assigned;
   const note = V.cleanNote(req.body.note);
@@ -476,6 +492,7 @@ api.post('/items/bulk', auth, need(Core.canEditAny), a(async (req, res) => {
   if (list.length > 3000) throw new HttpError(400, 'At most 3000 items per upload');
   const cfg = await db.getConfig();
   const existing = await db.pool.query(`SELECT dept, v->>'topic' AS topic, v->>'dri' AS dri FROM items`);
+  const tags = await centralTags();
   const seen = new Set(existing.rows.map((r) => dupKey(r.dept, r)));
   const rows = [];
   const rejected = [];
@@ -484,6 +501,7 @@ api.post('/items/bulk', auth, need(Core.canEditAny), a(async (req, res) => {
     try {
       const it = V.cleanItem(raw, cfg);
       if (!it.v.f_assigned && cfg.fields.some((f) => f.key === 'f_assigned')) it.v.f_assigned = req.user.name;
+      fillCentral(it.v, tags);
       if (!Core.canEditDept(req.user, it.dept)) throw deny(`Not allowed for department "${it.dept}"`);
       const k = dupKey(it.dept, it.v);
       if (seen.has(k)) { duplicates++; return; }
@@ -678,6 +696,36 @@ api.post('/people/bulk', auth, need(Core.canManageReminders), a(async (req, res)
     );
   }
   res.json({ saved: clean.length, errors });
+}));
+
+// Tag a person (login user or email-only) with their Central team DRI; an empty central removes
+// the tag. Items for that DRI with no Central team DRI yet get it straight away.
+api.put('/central-tags', auth, need(Core.canManageUsers), a(async (req, res) => {
+  const name = V.str(req.body.name, 200);
+  const central = V.str(req.body.central, 200);
+  if (!Core.personKey(name)) throw new HttpError(400, 'Name is required');
+  if (central && Core.personKey(central) === Core.personKey(name)) throw new HttpError(400, 'Someone cannot be their own Central team DRI');
+  let filled = 0;
+  const tags = await db.tx(async (c) => {
+    const list = (await centralTags(c)).filter((t) => Core.personKey(t.name) !== Core.personKey(name));
+    if (central) list.push({ name, central });
+    list.sort((x, y) => x.name.localeCompare(y.name));
+    await c.query(
+      `INSERT INTO settings (key, value) VALUES ('central_tags', $1)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [JSON.stringify(list)]
+    );
+    if (central) {
+      const rows = (await c.query(`SELECT id, v FROM items WHERE coalesce(v->>'central', '') = '' AND coalesce(v->>'dri', '') <> ''`)).rows;
+      for (const r of rows) {
+        if (!fillCentral(r.v, list)) continue;
+        await c.query('UPDATE items SET v = $2, updated_at = now(), updated_by = $3 WHERE id = $1', [r.id, r.v, req.user.id]);
+        filled++;
+      }
+    }
+    return list;
+  });
+  res.json({ tags, filled });
 }));
 
 api.delete('/people/:key', auth, need(Core.isAdmin, 'Only an Admin can delete a contact'), a(async (req, res) => {
