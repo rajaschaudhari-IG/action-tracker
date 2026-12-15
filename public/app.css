@@ -875,3 +875,28 @@ th .sdot { margin-right: 5px; }
 
 /* Users & roles: the Central team DRI picker in each row. */
 select.csel { height: 32px; width: auto; min-width: 140px; max-width: 200px; font-size: 13px; }
+
+/* Searchable dropdowns: the list opens with a search box; typing narrows it. */
+.sbox {
+  position: fixed; z-index: 90; display: flex; flex-direction: column; max-height: min(360px, 60vh); padding: 4px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); box-shadow: var(--shadow-lg);
+  animation: sbox-in 180ms var(--ease-out);
+}
+@keyframes sbox-in { from { opacity: 0; translate: 0 -4px; } }
+.sbox .sbox-q { flex: none; height: 34px; margin: 2px 2px 4px; width: auto; font-size: 13px; }
+.sbox-list { position: relative; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.sbox-o {
+  display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 6px 10px; border-radius: 6px;
+  font-size: 14px; cursor: pointer; transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+.sbox-o.act { background: var(--accent-soft); color: var(--accent); }
+.sbox-o.empty { color: var(--text-3); }
+.sbox-o.empty.act { color: var(--accent); }
+.sbox-o.on { font-weight: 500; }
+.sbox-o.on::after {
+  content: ""; flex: none; width: 16px; height: 16px; margin-inline-start: auto;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='1' y='1' width='22' height='22' rx='6' fill='%232e9264'/%3E%3Cpath d='m6.5 12.5 3.5 3.5 7.5-8' fill='none' stroke='%23f2cd31' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 16px no-repeat;
+}
+.sbox-o mark { background: var(--accent-2-soft); color: inherit; border-radius: 3px; padding: 0 1px; }
+.sbox-none { padding: 10px; font-size: 13px; color: var(--text-3); }
+@media (prefers-reduced-motion: reduce) { .sbox { animation: none; } }

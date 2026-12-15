@@ -2386,8 +2386,114 @@
     e.preventDefault();
     gridMove(t, mv[0], mv[1]);
   });
+  // Searchable dropdowns: any one-choice list with more than a handful of options opens as a
+  // box you can type into; the list narrows to options containing what you type. Picking sets the
+  // real <select> and fires its change event, so every filter and form keeps working unchanged.
+  // Touch screens keep the phone's own picker.
+  var SB = null, SB_MIN = 7;
+  function sbWanted(sel) {
+    return sel && sel.tagName === 'SELECT' && !sel.multiple && !sel.disabled && sel.options.length >= SB_MIN &&
+      !(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+  }
+  function sbClose(refocus) {
+    if (!SB) return;
+    var sel = SB.sel;
+    SB.box.remove(); SB = null;
+    if (refocus && document.contains(sel)) sel.focus();
+  }
+  function sbOpen(sel, typed) {
+    sbClose(false);
+    var box = document.createElement('div');
+    box.className = 'sbox';
+    box.innerHTML = '<input type="search" class="sbox-q" placeholder="Type to search…" aria-label="Search ' + esc(sel.getAttribute('aria-label') || 'options') + '" autocomplete="off">' +
+      '<div class="sbox-list" role="listbox"></div>';
+    document.body.appendChild(box);
+    SB = { sel: sel, box: box, input: $('.sbox-q', box), list: $('.sbox-list', box), shown: [], active: 0 };
+    sbPlace();
+    SB.input.value = typed || '';
+    sbFilter(true);
+    SB.input.focus();
+  }
+  function sbPlace() {
+    var r = SB.sel.getBoundingClientRect(), w = Math.max(r.width, 220), h = Math.min(360, window.innerHeight * 0.6);
+    var below = window.innerHeight - r.bottom > h + 12 || r.top < h + 12;
+    SB.box.style.width = w + 'px';
+    SB.box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+    SB.box.style.top = below ? (r.bottom + 6) + 'px' : '';
+    SB.box.style.bottom = below ? '' : (window.innerHeight - r.top + 6) + 'px';
+  }
+  function sbFilter(first) {
+    var low = function (s) { return String(s).toLowerCase(); }, q = low(SB.input.value).trim(), sel = SB.sel, cur = sel.value;
+    SB.shown = [].filter.call(sel.options, function (o) {
+      return !o.disabled && (!q || low(o.textContent).indexOf(q) !== -1);
+    });
+    // Options that start with what you typed come first.
+    if (q) SB.shown.sort(function (a, b) { return (low(a.textContent).indexOf(q) !== 0) - (low(b.textContent).indexOf(q) !== 0); });
+    var at = first ? SB.shown.map(function (o) { return o.value; }).indexOf(cur) : -1;
+    SB.active = q ? 0 : Math.max(0, at);
+    SB.list.innerHTML = SB.shown.length ? SB.shown.map(function (o, i) {
+      var t = o.textContent, k = q ? low(t).indexOf(q) : -1;
+      var label = k === -1 ? esc(t) : esc(t.slice(0, k)) + '<mark>' + esc(t.slice(k, k + q.length)) + '</mark>' + esc(t.slice(k + q.length));
+      return '<div class="sbox-o' + (o.value === '' ? ' empty' : '') + (o.value === cur && o.selected ? ' on' : '') + '" role="option" data-i="' + i + '"><span>' + label + '</span></div>';
+    }).join('') : '<div class="sbox-none">No matches</div>';
+    sbMark();
+  }
+  function sbMark() {
+    [].forEach.call(SB.list.children, function (el, i) { el.classList.toggle('act', i === SB.active); });
+    var a = SB.list.children[SB.active];
+    // Scroll only the list itself: scrolling the page would close the box.
+    var L = SB.list;
+    if (a && a.offsetTop < L.scrollTop) L.scrollTop = a.offsetTop;
+    else if (a && a.offsetTop + a.offsetHeight > L.scrollTop + L.clientHeight) L.scrollTop = a.offsetTop + a.offsetHeight - L.clientHeight;
+  }
+  function sbPick(i) {
+    var o = SB.shown[i], sel = SB.sel;
+    if (!o) return;
+    sbClose(true);
+    if (sel.value === o.value && o.selected) return;
+    sel.value = o.value;
+    sel.dispatchEvent(new Event('input', { bubbles: true }));
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  document.addEventListener('mousedown', function (e) {
+    if (SB && !SB.box.contains(e.target)) { var same = e.target === SB.sel; sbClose(false); if (same) { e.preventDefault(); return; } }
+    if (e.button !== 0 || !sbWanted(e.target)) return;
+    e.preventDefault();
+    e.target.focus();
+    sbOpen(e.target, '');
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (SB && t === SB.input) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (SB.shown.length) { SB.active = (SB.active + (e.key === 'ArrowDown' ? 1 : -1) + SB.shown.length) % SB.shown.length; sbMark(); }
+      } else if (e.key === 'Enter') { e.preventDefault(); sbPick(SB.active); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); sbClose(true); }
+      else if (e.key === 'Tab') sbClose(false);
+      return;
+    }
+    if (!sbWanted(t) || e.ctrlKey || e.metaKey) return;
+    var printable = e.key.length === 1 && !e.altKey && e.key !== ' ';
+    if (printable || e.key === 'Enter' || e.key === ' ' || (e.altKey && e.key === 'ArrowDown')) {
+      e.preventDefault();
+      sbOpen(t, printable ? e.key : '');
+    }
+  }, true);
+  document.addEventListener('input', function (e) { if (SB && e.target === SB.input) sbFilter(false); }, true);
+  document.addEventListener('click', function (e) {
+    var o = SB && e.target.closest && e.target.closest('.sbox-o');
+    if (o) sbPick(+o.getAttribute('data-i'));
+  });
+  document.addEventListener('mousemove', function (e) {
+    var o = SB && e.target.closest && e.target.closest('.sbox-o');
+    if (o && +o.getAttribute('data-i') !== SB.active) { SB.active = +o.getAttribute('data-i'); sbMark(); }
+  });
+  document.addEventListener('scroll', function (e) { if (SB && !SB.box.contains(e.target)) sbClose(false); }, true);
+  window.addEventListener('resize', function () { sbClose(false); });
+
   // Escape closes the form, but not while a dropdown in it is open: then it only closes the list.
-  function listOpen() { try { return !!document.querySelector('select:open'); } catch (x) { return false; } } // :open is new; older browsers throw
+  function listOpen() { if (SB) return true; try { return !!document.querySelector('select:open'); } catch (x) { return false; } } // :open is new; older browsers throw
   var listWasOpen = false;
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') listWasOpen = listOpen(); }, true);
   document.addEventListener('keydown', function (e) {
