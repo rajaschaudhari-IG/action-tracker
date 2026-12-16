@@ -900,3 +900,28 @@ select.csel { height: 32px; width: auto; min-width: 140px; max-width: 200px; fon
 .sbox-o mark { background: var(--accent-2-soft); color: inherit; border-radius: 3px; padding: 0 1px; }
 .sbox-none { padding: 10px; font-size: 13px; color: var(--text-3); }
 @media (prefers-reduced-motion: reduce) { .sbox { animation: none; } }
+
+/* Filter buttons: open a list where several values can be ticked. Look like the dropdowns. */
+.mf {
+  display: inline-flex; align-items: center; gap: 8px; height: 32px; max-width: 240px; padding: 0 32px 0 12px;
+  font-size: 13px; color: var(--text); white-space: nowrap; cursor: pointer;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card) var(--chev) no-repeat right 10px center / 14px;
+  transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease), background-color 120ms var(--ease);
+}
+.mf > span { overflow: hidden; text-overflow: ellipsis; }
+.mf:hover { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.mf:focus-visible, .mf.open { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.mf.on {
+  border-color: color-mix(in srgb, var(--accent-2) 75%, transparent); background-color: color-mix(in srgb, var(--accent-2-soft) 55%, var(--card));
+  color: var(--accent-2-ink); font-weight: 500;
+}
+.sbox.multi .sbox-o.on::after { content: none; }
+.sbox-cb {
+  flex: none; width: 16px; height: 16px; border: 1.5px solid var(--line-strong); border-radius: 5px; background: var(--card);
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
+}
+.sbox-o.on .sbox-cb {
+  border-color: #2e9264;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='1' y='1' width='22' height='22' rx='6' fill='%232e9264'/%3E%3Cpath d='m6.5 12.5 3.5 3.5 7.5-8' fill='none' stroke='%23f2cd31' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 16px no-repeat;
+}
+@media (max-width: 720px) { .filters > .mf { flex: 1 1 140px; max-width: none; } }

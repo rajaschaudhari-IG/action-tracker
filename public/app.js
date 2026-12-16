@@ -542,7 +542,7 @@
     var first = statusOptions()[0];
     var weekAgo = C.addDays(S.today, -7);
     var byDept = Object.create(null), byDri = Object.create(null), attention = [], items = filtered();
-    visibleDeptList().forEach(function (d) { if (!S.f.dept || d === S.f.dept) byDept[d] = { total: 0, done: 0, overdue: 0 }; });
+    visibleDeptList().forEach(function (d) { if (!S.f.dept || fv(S.f.dept).indexOf(d) !== -1) byDept[d] = { total: 0, done: 0, overdue: 0 }; });
     items.forEach(function (it) {
       var b = bucketOf(it);
       var d = byDept[it.dept] || (byDept[it.dept] = { total: 0, done: 0, overdue: 0 });
@@ -694,6 +694,11 @@
     return !!(f.q || f.status || f.dri || f.central || f.bucket || f.dept || f.from || f.to || f.dueFrom || f.dueTo ||
       Object.keys(f.fx).some(function (k) { return f.fx[k]; }));
   }
+  // A filter holds '' (any), one value, or a list of values when several are picked.
+  function fv(x) { return Array.isArray(x) ? x : x ? [x] : []; }
+  function fpack(list) { return !list.length ? '' : list.length === 1 ? list[0] : list; }
+  function fkey(g, k) { return g === 'fx' ? S.f.fx[k] : S.f[k]; }
+  function fset(g, k, val) { if (g === 'fx') S.f.fx[k] = val; else S.f[k] = val; }
   function optTag(val, label, cur) { return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc(label) + '</option>'; }
   // Everyone named in a person field, for the DRI and Central team DRI filters.
   function namesFor(key) {
@@ -703,13 +708,24 @@
     });
     return out.sort(function (a, b) { return a.localeCompare(b); });
   }
+  // A filter button that opens a list where several values can be ticked (see mfOpen).
+  // opts: [[value, label]]. The options are kept in MF_OPTS so the open list can be redrawn.
+  var MF_OPTS = Object.create(null);
+  function mfButton(g, k, label, allLabel, opts) {
+    var cur = fv(fkey(g, k)), id = g + ':' + k;
+    MF_OPTS[id] = { label: label, all: allLabel, opts: opts };
+    var names = cur.map(function (v) { var o = opts.filter(function (x) { return x[0] === v; })[0]; return o ? o[1] : v; });
+    var text = !names.length ? allLabel : names.length === 1 ? names[0] : names[0] + ' +' + (names.length - 1);
+    return '<button type="button" class="mf' + (names.length ? ' on' : '') + (SB && SB.mf === id ? ' open' : '') + '" data-act="mf" data-mf="' + esc(id) + '"' +
+      ' aria-haspopup="listbox" aria-label="' + esc(label) + ': ' + esc(names.length ? names.join(', ') : allLabel) + '"' +
+      (names.length > 1 ? ' title="' + esc(names.join(', ')) + '"' : '') + '><span>' + esc(text) + '</span></button>';
+  }
   function personFilter(key) {
     var f = fieldOf(key);
     if (!f || f.hidden) return '';
-    var names = namesFor(key);
-    if (S.f[key] && !names.some(function (n) { return C.personKey(n) === S.f[key]; })) names.push(S.f[key]);
-    return '<select data-on-change="filter" data-k="' + key + '" aria-label="' + esc(f.label) + '">' + optTag('', 'All ' + f.label, S.f[key]) +
-      names.map(function (n) { return optTag(C.personKey(n), n, S.f[key]); }).join('') + '</select>';
+    var names = namesFor(key), cur = fv(S.f[key]);
+    cur.forEach(function (c) { if (!names.some(function (n) { return C.personKey(n) === c; })) names.push(c); });
+    return mfButton('f', key, f.label, 'All ' + f.label, names.map(function (n) { return [C.personKey(n), n]; }));
   }
   function dateRange(key, fromK, toK) {
     var f = fieldOf(key);
@@ -913,16 +929,12 @@
   function filterBar(extra) {
     var depts = visibleDeptList();
     var html = (extra || '') +
-      (depts.length > 1 ? '<select data-on-change="filter" data-k="dept" aria-label="Department">' + optTag('', 'All departments', S.f.dept) +
-        depts.map(function (d) { return optTag(d, d, S.f.dept); }).join('') + '</select>' : '') +
+      (depts.length > 1 ? mfButton('f', 'dept', 'Department', 'All departments', depts.map(function (d) { return [d, d]; })) : '') +
       facetFields().map(function (f) {
-        var cur = S.f.fx[f.key] || '';
-        return '<select data-on-change="facet" data-k="' + esc(f.key) + '" aria-label="' + esc(f.label) + '">' + optTag('', 'All ' + f.label.toLowerCase(), cur) +
-          facetValues(f).map(function (v) { return optTag(v, v, cur); }).join('') + '</select>';
+        return mfButton('fx', f.key, f.label, 'All ' + f.label.toLowerCase(), facetValues(f).map(function (v) { return [v, v]; }));
       }).join('') +
       personFilter('dri') + personFilter('central') +
-      '<select data-on-change="filter" data-k="status" aria-label="Status">' + optTag('', 'All statuses', S.f.status) +
-      statusOptions().map(function (s) { return optTag(s, s, S.f.status); }).join('') + '</select>' +
+      mfButton('f', 'status', 'Status', 'All statuses', statusOptions().map(function (s) { return [s, s]; })) +
       dateRange('created', 'from', 'to') + dateRange('due', 'dueFrom', 'dueTo');
     if (S.f.bucket && S.view !== 'items') html += '<span class="chip on">' + esc(S.f.bucket === 'open' ? 'All open' : C.BUCKET_LABELS[S.f.bucket]) + '</span>';
     if (S.f.q && S.view !== 'items') html += '<span class="chip on">Search: ' + esc(S.f.q) + '</span>';
@@ -934,19 +946,19 @@
   function filtered() {
     var f = S.f, q = f.q.trim().toLowerCase();
     return S.items.filter(function (it) {
-      if (f.dept && it.dept !== f.dept) return false;
+      if (f.dept && fv(f.dept).indexOf(it.dept) === -1) return false;
       if (f.from && !(it.v.created >= f.from)) return false;
       if (f.to && !(it.v.created <= f.to)) return false;
       if (f.dueFrom && !(it.v.due >= f.dueFrom)) return false;
       if (f.dueTo && !(it.v.due <= f.dueTo)) return false;
-      for (var k in f.fx) if (f.fx[k] && String(it.v[k] || '').trim() !== f.fx[k]) return false;
-      if (f.status && it.v.status !== f.status) return false;
+      for (var k in f.fx) if (f.fx[k] && fv(f.fx[k]).indexOf(String(it.v[k] || '').trim()) === -1) return false;
+      if (f.status && fv(f.status).indexOf(it.v.status) === -1) return false;
       if (f.bucket) {
         var b = bucketOf(it);
         if (f.bucket === 'open' ? b === 'done' : b !== f.bucket) return false;
       }
-      if (f.dri && !C.splitDRIs(it.v.dri).some(function (n) { return C.personKey(n) === f.dri; })) return false;
-      if (f.central && !C.splitDRIs(it.v.central).some(function (n) { return C.personKey(n) === f.central; })) return false;
+      if (f.dri && !C.splitDRIs(it.v.dri).some(function (n) { return fv(f.dri).indexOf(C.personKey(n)) !== -1; })) return false;
+      if (f.central && !C.splitDRIs(it.v.central).some(function (n) { return fv(f.central).indexOf(C.personKey(n)) !== -1; })) return false;
       if (q) {
         var hay = (it.dept + ' ' + S.cfg.fields.map(function (fl) { return fmtVal(fl, it.v[fl.key]); }).join(' ') + ' ' + lastNote(it)).toLowerCase();
         if (hay.indexOf(q) === -1) return false;
@@ -1230,7 +1242,7 @@
     var v = it ? it.v : last ? Object.assign({}, last.v, { topic: '' })
       : { created: S.today, status: statusOptions()[0], due: etaDays > 0 ? C.addDays(S.today, etaDays) : '' };
     var dept = it ? it.dept : last && depts.indexOf(last.dept) !== -1 ? last.dept
-      : (S.f.dept && depts.indexOf(S.f.dept) !== -1 ? S.f.dept : depts[0]);
+      : (fv(S.f.dept).length === 1 && depts.indexOf(fv(S.f.dept)[0]) !== -1 ? fv(S.f.dept)[0] : depts[0]);
     var fields = S.cfg.fields.filter(function (f) { return !f.hidden || f.key === 'topic'; });
     function label(f) { return esc(f.label) + (f.required ? ' <i class="req" aria-hidden="true">*</i>' : ''); }
     openModal('<form data-form="item" data-id="' + (it ? it.id : '') + '"><h2>' + (it ? 'Edit item' : 'New action item') + '</h2>' +
@@ -2119,6 +2131,12 @@
       render();
     },
     clearf: function () { S.f = blankF(); render(); },
+    mf: function (el) {
+      var id = el.getAttribute('data-mf');
+      if (mfSkip === id) { mfSkip = null; return; }
+      mfSkip = null;
+      mfOpen(el);
+    },
     csv: function () {
       var ids = Object.keys(S.sel);
       var list = ids.length ? sorted(filtered()).filter(function (i) { return S.sel[i.id]; }) : sorted(filtered());
@@ -2390,51 +2408,72 @@
   // box you can type into; the list narrows to options containing what you type. Picking sets the
   // real <select> and fires its change event, so every filter and form keeps working unchanged.
   // Touch screens keep the phone's own picker.
-  var SB = null, SB_MIN = 7;
+  // The same box serves the filter buttons (mfButton), where several values can be ticked: the
+  // list stays open while you tick, and the page filters at once.
+  var SB = null, SB_MIN = 7, mfSkip = null;
   function sbWanted(sel) {
     return sel && sel.tagName === 'SELECT' && !sel.multiple && !sel.disabled && sel.options.length >= SB_MIN &&
       !(window.matchMedia && matchMedia('(pointer: coarse)').matches);
   }
+  function sbAnchor() { return SB.mf ? document.querySelector('[data-mf="' + SB.mf + '"]') : SB.sel; }
   function sbClose(refocus) {
     if (!SB) return;
-    var sel = SB.sel;
+    var a = sbAnchor();
+    if (a && SB.mf) a.classList.remove('open');
     SB.box.remove(); SB = null;
-    if (refocus && document.contains(sel)) sel.focus();
+    if (refocus && a && document.contains(a)) a.focus();
   }
-  function sbOpen(sel, typed) {
+  function sbBox(label, typed, state) {
     sbClose(false);
     var box = document.createElement('div');
-    box.className = 'sbox';
-    box.innerHTML = '<input type="search" class="sbox-q" placeholder="Type to search…" aria-label="Search ' + esc(sel.getAttribute('aria-label') || 'options') + '" autocomplete="off">' +
-      '<div class="sbox-list" role="listbox"></div>';
+    box.className = 'sbox' + (state.mf ? ' multi' : '');
+    box.innerHTML = '<input type="search" class="sbox-q" placeholder="Type to search…" aria-label="Search ' + esc(label || 'options') + '" autocomplete="off">' +
+      '<div class="sbox-list" role="listbox"' + (state.mf ? ' aria-multiselectable="true"' : '') + '></div>';
     document.body.appendChild(box);
-    SB = { sel: sel, box: box, input: $('.sbox-q', box), list: $('.sbox-list', box), shown: [], active: 0 };
+    SB = Object.assign(state, { box: box, input: $('.sbox-q', box), list: $('.sbox-list', box), shown: [], active: 0 });
     sbPlace();
     SB.input.value = typed || '';
     sbFilter(true);
     SB.input.focus();
   }
+  function sbOpen(sel, typed) { sbBox(sel.getAttribute('aria-label'), typed, { sel: sel }); }
+  function mfOpen(btn) {
+    var id = btn.getAttribute('data-mf');
+    if (!MF_OPTS[id]) return;
+    sbBox(MF_OPTS[id].label, '', { mf: id });
+    btn.classList.add('open');
+  }
+  // Options as [{value, label}], and whether each one is ticked.
+  function sbItems() {
+    if (!SB.mf) return [].filter.call(SB.sel.options, function (o) { return !o.disabled; }).map(function (o) { return { value: o.value, label: o.textContent, on: o.selected }; });
+    var m = MF_OPTS[SB.mf], p = SB.mf.split(':'), cur = fv(fkey(p[0], p[1]));
+    return [{ value: '', label: m.all, on: !cur.length }].concat(m.opts.map(function (o) { return { value: o[0], label: o[1], on: cur.indexOf(o[0]) !== -1 }; }));
+  }
   function sbPlace() {
-    var r = SB.sel.getBoundingClientRect(), w = Math.max(r.width, 220), h = Math.min(360, window.innerHeight * 0.6);
+    var a = sbAnchor();
+    if (!a) return sbClose(false);
+    var r = a.getBoundingClientRect(), w = Math.max(r.width, 220), h = Math.min(360, window.innerHeight * 0.6);
     var below = window.innerHeight - r.bottom > h + 12 || r.top < h + 12;
     SB.box.style.width = w + 'px';
     SB.box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
     SB.box.style.top = below ? (r.bottom + 6) + 'px' : '';
     SB.box.style.bottom = below ? '' : (window.innerHeight - r.top + 6) + 'px';
   }
-  function sbFilter(first) {
-    var low = function (s) { return String(s).toLowerCase(); }, q = low(SB.input.value).trim(), sel = SB.sel, cur = sel.value;
-    SB.shown = [].filter.call(sel.options, function (o) {
-      return !o.disabled && (!q || low(o.textContent).indexOf(q) !== -1);
-    });
+  function sbFilter(first, keepActive) {
+    var low = function (s) { return String(s).toLowerCase(); }, q = low(SB.input.value).trim();
+    var items = sbItems();
+    SB.shown = items.filter(function (o) { return !q || low(o.label).indexOf(q) !== -1; });
     // Options that start with what you typed come first.
-    if (q) SB.shown.sort(function (a, b) { return (low(a.textContent).indexOf(q) !== 0) - (low(b.textContent).indexOf(q) !== 0); });
-    var at = first ? SB.shown.map(function (o) { return o.value; }).indexOf(cur) : -1;
-    SB.active = q ? 0 : Math.max(0, at);
+    if (q) SB.shown.sort(function (a, b) { return (low(a.label).indexOf(q) !== 0) - (low(b.label).indexOf(q) !== 0); });
+    if (!keepActive) {
+      var at = first ? SB.shown.map(function (o) { return o.on; }).indexOf(true) : -1;
+      SB.active = q ? 0 : Math.max(0, at);
+    }
     SB.list.innerHTML = SB.shown.length ? SB.shown.map(function (o, i) {
-      var t = o.textContent, k = q ? low(t).indexOf(q) : -1;
+      var t = o.label, k = q ? low(t).indexOf(q) : -1;
       var label = k === -1 ? esc(t) : esc(t.slice(0, k)) + '<mark>' + esc(t.slice(k, k + q.length)) + '</mark>' + esc(t.slice(k + q.length));
-      return '<div class="sbox-o' + (o.value === '' ? ' empty' : '') + (o.value === cur && o.selected ? ' on' : '') + '" role="option" data-i="' + i + '"><span>' + label + '</span></div>';
+      return '<div class="sbox-o' + (o.value === '' ? ' empty' : '') + (o.on ? ' on' : '') + '" role="option" aria-selected="' + o.on + '" data-i="' + i + '">' +
+        (SB.mf && o.value !== '' ? '<i class="sbox-cb" aria-hidden="true"></i>' : '') + '<span>' + label + '</span></div>';
     }).join('') : '<div class="sbox-none">No matches</div>';
     sbMark();
   }
@@ -2447,16 +2486,38 @@
     else if (a && a.offsetTop + a.offsetHeight > L.scrollTop + L.clientHeight) L.scrollTop = a.offsetTop + a.offsetHeight - L.clientHeight;
   }
   function sbPick(i) {
-    var o = SB.shown[i], sel = SB.sel;
+    var o = SB.shown[i];
     if (!o) return;
+    if (SB.mf) {
+      // Tick or untick; "All …" clears the filter. The list stays open.
+      var p = SB.mf.split(':'), cur = fv(fkey(p[0], p[1]));
+      fset(p[0], p[1], o.value === '' ? '' : fpack(o.on ? cur.filter(function (v) { return v !== o.value; }) : cur.concat(o.value)));
+      var top = SB.list.scrollTop;
+      render();
+      if (!SB) return;
+      var a = sbAnchor();
+      if (a) a.classList.add('open');
+      sbPlace();
+      sbFilter(false, true);
+      SB.list.scrollTop = top;
+      sbMark();
+      SB.input.focus();
+      return;
+    }
+    var sel = SB.sel;
     sbClose(true);
-    if (sel.value === o.value && o.selected) return;
+    if (sel.value === o.value && o.on) return;
     sel.value = o.value;
     sel.dispatchEvent(new Event('input', { bubbles: true }));
     sel.dispatchEvent(new Event('change', { bubbles: true }));
   }
   document.addEventListener('mousedown', function (e) {
-    if (SB && !SB.box.contains(e.target)) { var same = e.target === SB.sel; sbClose(false); if (same) { e.preventDefault(); return; } }
+    if (SB && !SB.box.contains(e.target)) {
+      var a = sbAnchor(), same = a && (e.target === a || a.contains(e.target));
+      if (same && SB.mf) mfSkip = SB.mf;
+      sbClose(false);
+      if (same) { e.preventDefault(); return; }
+    }
     if (e.button !== 0 || !sbWanted(e.target)) return;
     e.preventDefault();
     e.target.focus();
@@ -2489,7 +2550,8 @@
     var o = SB && e.target.closest && e.target.closest('.sbox-o');
     if (o && +o.getAttribute('data-i') !== SB.active) { SB.active = +o.getAttribute('data-i'); sbMark(); }
   });
-  document.addEventListener('scroll', function (e) { if (SB && !SB.box.contains(e.target)) sbClose(false); }, true);
+  // A filter list follows its button when the page moves; a form dropdown just closes.
+  document.addEventListener('scroll', function (e) { if (SB && !SB.box.contains(e.target)) { if (SB.mf) sbPlace(); else sbClose(false); } }, true);
   window.addEventListener('resize', function () { sbClose(false); });
 
   // Escape closes the form, but not while a dropdown in it is open: then it only closes the list.
