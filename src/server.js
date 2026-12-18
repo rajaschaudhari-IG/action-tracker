@@ -828,7 +828,11 @@ app.use((err, req, res, next) => {
 
 if (require.main === module) {
   db.init()
-    .then(() => app.listen(PORT, () => console.log(`Action Item Tracker running on http://localhost:${PORT}`)))
+    .then(() => {
+      mailer.cleanEmailNotes().then((n) => { if (n) console.log(`Trimmed signatures from email notes on ${n} items`); })
+        .catch((e) => console.error('Email note clean-up failed:', e.message));
+      app.listen(PORT, () => console.log(`Action Item Tracker running on http://localhost:${PORT}`));
+    })
     .catch((e) => {
       console.error('Startup failed:', e.message);
       process.exit(1);

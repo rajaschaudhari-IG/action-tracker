@@ -418,19 +418,31 @@ function isAutoReply(mail) {
   return headerList(mail, 'x-autoreply').length > 0 || headerList(mail, 'x-autorespond').length > 0;
 }
 
-// The new text of a reply, without the quoted original below it.
+// The new text of a reply: what the person wrote, without the quoted original below it and
+// without their signature (sign-off, title, company lines, links, "Sent from my iPhone").
+const SIGN_OFF = /^((thanks?( you)?(,| and| &)? *(best |kind |warm )?regards|(best|kind|warm|with) regards|regards|best wishes|sincerely|cheers)(\s*[,.!-]|\s*$)|sent from my\b|get outlook for\b)/i;
+const THANKS_LINE = /^(thanks?|thank you|thanks? (a lot|again)|many thanks|best|br|rgds)[\s,.!]*$/i;
 function replyText(text) {
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
   const out = [];
-  for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
-    const t = line.trim();
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
     if (/^>/.test(t)) break;
-    if (/^On .{4,300}wrote:$/i.test(t)) break;
+    // "On Thu, 17 Dec 2026 at 9:50 AM, Name <a@b.com> wrote:" — Gmail often wraps it onto 2-3 lines.
+    if (/^On\s/.test(t) && /^On\s.{4,300}?\bwrote:\s*$/i.test(lines.slice(i, i + 3).map((l) => l.trim()).join(' '))) break;
     if (/^-{2,}\s*(Original Message|Forwarded message)/i.test(t)) break;
+    if (/^_{8,}$/.test(t)) break; // Outlook's line above the quoted mail
     if (/^(From|Sent|To|Subject):\s/.test(t) && out.some((l) => l.trim())) break;
-    if (/^--$/.test(t)) break; // signature
-    out.push(line);
+    if (/^--\s*$/.test(t)) break; // signature
+    if (out.some((l) => l.trim()) && (SIGN_OFF.test(t) || THANKS_LINE.test(t))) break;
+    out.push(lines[i]);
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  let s = out.join('\n');
+  // Some mail apps send everything as one long line: cut there too.
+  s = s.replace(/\s+On\s(Mon|Tue|Wed|Thu|Fri|Sat|Sun|\d{1,2}\s|[A-Z][a-z]{2,8}\s\d)[\s\S]{0,300}?\bwrote:[\s\S]*$/, '');
+  s = s.replace(/(\S)\s+(?:(?:Thanks?(?: you)?(?:,| and| &)? *(?:Best |Kind |Warm )?Regards|(?:Best|Kind|Warm|With) Regards|Regards)\s*,|Sent from my\b)[\s\S]*$/i,
+    (m, end) => end);
+  return s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // What a reply asks to change: [{prefix, text}]. A reply to a one-task email (its tag in the
@@ -604,4 +616,25 @@ async function lastRun() {
   return r.rows[0] || null;
 }
 
-module.exports = { mailEnabled, claimOutbox, finishOutbox, outboxStatus, sendReminders, runDaily, runTaskMails, runHourly, processReplies, replyText, dueTaskMails, lastRun, TZ };
+// Email-reply notes saved before replyText learned to drop signatures and wrapped "wrote:"
+// lines: trim them the same way. Runs at start-up; a note that would become empty is left alone.
+async function cleanEmailNotes() {
+  const rows = (await db.pool.query(`SELECT id, notes FROM items WHERE notes @> '[{"via":"email"}]'::jsonb`)).rows;
+  let fixed = 0;
+  for (const r of rows) {
+    let changed = false;
+    const notes = (r.notes || []).map((n) => {
+      if (!n || n.via !== 'email' || !n.text) return n;
+      const t = replyText(n.text);
+      if (!t || t === n.text) return n;
+      changed = true;
+      return Object.assign({}, n, { text: t });
+    });
+    if (!changed) continue;
+    await db.pool.query('UPDATE items SET notes = $2 WHERE id = $1', [r.id, JSON.stringify(notes)]);
+    fixed++;
+  }
+  return fixed;
+}
+
+module.exports = { cleanEmailNotes, mailEnabled, claimOutbox, finishOutbox, outboxStatus, sendReminders, runDaily, runTaskMails, runHourly, processReplies, replyText, dueTaskMails, lastRun, TZ };
